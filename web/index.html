@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locator2</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #101214; color: #d8dce0;
+               font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  #panel { position: absolute; top: 12px; left: 12px; width: 220px; padding: 12px 14px;
+           background: rgba(24,27,31,.92); border: 1px solid #2c3238; border-radius: 8px; }
+  #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  #panel label { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  hr { border: 0; border-top: 1px solid #2c3238; margin: 10px 0; }
+  button { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px;
+           padding: 5px 10px; font: inherit; cursor: pointer; }
+  button:hover { background: #2f363d; }
+  #info { margin-top: 10px; min-height: 3.2em; color: #aab2ba; }
+  #info b { color: #ffe14d; }
+  #status { position: absolute; bottom: 10px; left: 12px; color: #6c757d; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="panel">
+  <h1 id="title">Loading…</h1>
+  <div id="layers"></div>
+  <hr>
+  <button id="flip">Flip board</button>
+  <button id="fit">Fit</button>
+  <div id="info">Click a pad, hole or trace.</div>
+</div>
+<div id="status"></div>
+<script>
+'use strict';
+const COLORS = { top: '#d9463e', bottom: '#3d7fe0' };
+const INNER = ['#d69a2d', '#3fae6a', '#a56bd6', '#35b3b3'];
+const HILITE = '#ffe14d';
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const info = document.getElementById('info'), statusEl = document.getElementById('status');
+let board = null, layers = [], holesPath = null, outlinePath = null;
+let view = { s: 1, tx: 0, ty: 0, flip: false };
+let sel = 0, selPaths = [], selHoles = null, dirty = true;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  dirty = true;
+}
+function fit() {
+  const [x0, y0, x1, y1] = board.bbox, m = 30;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  view.s = Math.min((w - 2 * m) / (x1 - x0), (h - 2 * m) / (y1 - y0));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  view.tx = w / 2 - (view.flip ? -1 : 1) * view.s * cx;
+  view.ty = h / 2 - view.s * cy;
+  dirty = true;
+}
+// screen (css px) <-> board (mm)
+function toBoard(px, py) {
+  return [(px - view.tx) / ((view.flip ? -1 : 1) * view.s), (py - view.ty) / view.s];
+}
+function applyView() {
+  const dpr = window.devicePixelRatio || 1, sx = (view.flip ? -1 : 1) * view.s;
+  ctx.setTransform(sx * dpr, 0, 0, view.s * dpr, view.tx * dpr, view.ty * dpr);
+}
+
+function draw() {
+  if (!dirty || !board) return;
+  dirty = false;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#101214';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  applyView();
+  // far side first so the near side ends up on top
+  const order = view.flip ? layers : [...layers].reverse();
+  for (const L of order) {
+    if (!L.on) continue;
+    ctx.globalAlpha = sel ? 0.22 : 0.8;
+    ctx.fillStyle = L.color;
+    ctx.fill(L.path, 'evenodd');
+  }
+  if (sel) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = HILITE;
+    for (const L of order) if (L.on && selPaths[L.i]) ctx.fill(selPaths[L.i], 'evenodd');
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#101214';
+  ctx.fill(holesPath);
+  if (sel && selHoles) {
+    ctx.strokeStyle = HILITE; ctx.lineWidth = 1.5 / view.s;
+    ctx.stroke(selHoles);
+  }
+  ctx.strokeStyle = '#7a848e'; ctx.lineWidth = 1.2 / view.s;
+  ctx.stroke(outlinePath);
+}
+function loop() { draw(); requestAnimationFrame(loop); }
+
+function selectNet(n) {
+  sel = n; selPaths = []; selHoles = null;
+  if (!n) { info.textContent = 'Click a pad, hole or trace.'; dirty = true; return; }
+  const per = [];
+  for (const L of layers) {
+    const p = new Path2D(); let k = 0;
+    for (const isl of L.islands) if (isl.n === n) { p.addPath(isl.path); k++; }
+    selPaths[L.i] = k ? p : null;
+    if (k) per.push(L.name);
+  }
+  selHoles = new Path2D(); let nh = 0;
+  for (const [x, y, d, hn] of board.holes) if (hn === n) {
+    selHoles.moveTo(x + d / 2, y); selHoles.arc(x, y, d / 2, 0, 7); nh++;
+  }
+  info.innerHTML = `Net <b>#${n}</b><br>${nh} holes · layers: ${per.join(', ')}`;
+  history.replaceState(null, '', '#net=' + n);
+  dirty = true;
+}
+
+function pick(px, py) {
+  const [x, y] = toBoard(px, py);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // a hole wins, whatever layers are shown
+  for (const [hx, hy, d, n] of board.holes)
+    if (n && (x - hx) ** 2 + (y - hy) ** 2 <= (d / 2) ** 2) return n;
+  const order = view.flip ? [...layers].reverse() : layers;   // near side first
+  for (const L of order) {
+    if (!L.on) continue;
+    for (const isl of L.islands) {
+      const b = isl.b;
+      if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
+      if (ctx.isPointInPath(isl.path, x, y, 'evenodd')) return isl.n;
+    }
+  }
+  return 0;
+}
+
+// ---- input: drag to pan, wheel / pinch to zoom, click to select ----
+const ptrs = new Map(); let moved = 0, pinch = 0;
+function zoomAt(px, py, f) {
+  f = Math.max(0.3 / view.s, Math.min(400 / view.s, f));
+  view.tx = px - (px - view.tx) * f; view.ty = py - (py - view.ty) * f; view.s *= f; dirty = true;
+}
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) moved = 0;
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); moved = 99; }
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p[0], dy = e.clientY - p[1];
+  ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) {
+    moved += Math.abs(dx) + Math.abs(dy);
+    if (moved > 4) { view.tx += dx; view.ty += dy; dirty = true; }
+  } else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (pinch) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch);
+    pinch = d;
+  }
+});
+function up(e) {
+  if (!ptrs.delete(e.pointerId)) return;
+  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') selectNet(pick(e.clientX, e.clientY));
+}
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+window.addEventListener('resize', resize);
+window.addEventListener('keydown', e => { if (e.key === 'Escape') selectNet(0); });
+document.getElementById('fit').onclick = fit;
+document.getElementById('flip').onclick = () => {
+  const [cx, cy] = toBoard(cv.clientWidth / 2, cv.clientHeight / 2);
+  view.flip = !view.flip;
+  view.tx = cv.clientWidth / 2 - (view.flip ? -1 : 1) * view.s * cx; dirty = true;
+};
+
+async function load() {
+  const t0 = performance.now();
+  const q = new URLSearchParams(location.search);
+  board = await (await fetch(q.get('board') || 'board.json')).json();
+  let inner = 0;
+  layers = board.layers.map((l, i) => {
+    const color = COLORS[l.name] || INNER[inner++ % INNER.length];
+    const path = new Path2D();
+    for (const isl of l.islands) { isl.path = new Path2D(isl.d); delete isl.d; path.addPath(isl.path); }
+    return { i, name: l.name, color, path, islands: l.islands, on: true };
+  });
+  holesPath = new Path2D();
+  for (const [x, y, d] of board.holes) { holesPath.moveTo(x + d / 2, y); holesPath.arc(x, y, d / 2, 0, 7); }
+  outlinePath = new Path2D();
+  for (const [x1, y1, x2, y2] of board.outline) { outlinePath.moveTo(x1, y1); outlinePath.lineTo(x2, y2); }
+
+  document.getElementById('title').textContent = board.name;
+  const box = document.getElementById('layers');
+  for (const L of layers) {
+    const lab = document.createElement('label');
+    lab.innerHTML = `<input type="checkbox" checked><span class="sw" style="background:${L.color}"></span>${L.name}`;
+    lab.firstChild.onchange = e => { L.on = e.target.checked; dirty = true; };
+    box.appendChild(lab);
+  }
+  resize(); fit();
+  const m = /net=(\d+)/.exec(location.hash); if (m) selectNet(+m[1]);
+  const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
+  if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
+  statusEl.textContent = `${board.nets} nets · ${board.holes.length} holes · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  loop();
+}
+load().catch(e => { document.getElementById('title').textContent = 'Failed to load: ' + e.message; });
+</script>
+</body>
+</html>
