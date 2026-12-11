@@ -25,10 +25,11 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 from gerbonara import ExcellonFile, GerberFile
+from gerbonara import graphic_objects as go
 from gerbonara import graphic_primitives as gp
 from gerbonara.utils import approximate_arc
 
-from . import lay6
+from . import lay6, pnp
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -84,7 +85,7 @@ def prim_to_geom(p):
 
 
 def layer_copper(path):
-    """Return the final copper of a layer as a list of island polygons.
+    """Return the final copper of a layer as a list of island polygons, and its pad shapes.
 
     Gerber polarity is order dependent (dark adds, clear removes), so
     consecutive objects of the same polarity are merged as a run and the
@@ -105,7 +106,9 @@ def layer_copper(path):
         elif copper is not None:
             copper = copper.difference(merged)
 
+    flashes = []                # pad shapes: what a flash (D03) puts down, as opposed to drawn traces
     for obj in gf.objects:
+        shapes = []
         for p in obj.to_primitives("mm"):
             g = prim_to_geom(p)
             if g is None:
@@ -114,11 +117,15 @@ def layer_copper(path):
                 flush()
                 run_dark = p.polarity_dark
             run.append(g)
+            if p.polarity_dark:
+                shapes.append(g)
+        if shapes and isinstance(obj, go.Flash):
+            flashes.append(shapes[0] if len(shapes) == 1 else unary_union(shapes))
     flush()
     if copper is None or copper.is_empty:
-        return []
+        return [], []
     polys = [g for g in shapely.get_parts(copper) if g.geom_type == "Polygon" and g.area > 1e-6]
-    return polys
+    return polys, [g for g in flashes if g.geom_type == "Polygon"]
 
 
 def ring_path(coords):
@@ -171,6 +178,15 @@ SILK_PATTERNS = [
     (r"silk(?:screen)?[_-]?top|f[_.]silk|\.gto$|top[_-]?silk|\.plc$", "top"),
     (r"silk(?:screen)?[_-]?bot|b[_.]silk|\.gbo$|bottom[_-]?silk|\.pls$", "bottom"),
 ]
+
+
+def component_entry(c, box, dx, dy, approx):
+    """One component for the viewer: n=name v=value p=package s=side b=box (screen axes) a=approximate."""
+    e = {"n": c["name"], "v": c["value"], "p": c["package"], "s": "b" if c["side"] == "bottom" else "t",
+         "b": [round(box[0] + dx, 2), round(-(box[3] + dy), 2), round(box[2] + dx, 2), round(-(box[1] + dy), 2)]}
+    if approx:
+        e["a"] = 1
+    return e
 
 
 def silk_side(filename):
@@ -229,7 +245,7 @@ def layer_sort_key(name):
     return (1, int(re.sub(r"\D", "", n) or 0))
 
 
-def main(src, out, silk_out=None):
+def main(src, out, silk_out=None, pads_only=False):
     src = Path(src)
     t0 = time.time()
 
@@ -244,10 +260,12 @@ def main(src, out, silk_out=None):
 
     islands = []        # (layer index, polygon)
     per_layer = []
+    flashes = []        # per layer: pad shapes, used for the pads-only output
     for li, (name, f) in enumerate(layers):
         t = time.time()
-        polys = layer_copper(f)
+        polys, pad_shapes = layer_copper(f)
         per_layer.append(polys)
+        flashes.append(pad_shapes)
         islands += [(li, p) for p in polys]
         print(f"  {name:8s} {len(polys):6d} islands  {time.time() - t:5.1f}s", file=sys.stderr)
 
@@ -311,7 +329,8 @@ def main(src, out, silk_out=None):
                  for (x, y, d), gi in zip(holes, hole_island)]
 
     # Optional Sprint Layout file: pad labels become net names, pads tie components to nets.
-    names, alts, parts, components, lay6_note = {}, {}, {}, {}, None
+    names, alts, parts, components, lay6_note = {}, {}, {}, [], None
+    lay_pads = None     # pads of an aligned layout file
     layer_index = {name: li for li, (name, _) in enumerate(layers)}
     for f in sorted(src.iterdir()):
         if f.suffix.lower() != ".lay6":
@@ -332,6 +351,8 @@ def main(src, out, silk_out=None):
         for pad in lay["pads"]:
             pad["x"] += dx
             pad["y"] += dy
+            pad["outline"] = [(x + dx, y + dy) for x, y in pad["outline"]]
+        lay_pads = lay["pads"]
         votes, members = {}, {}
         for pad in lay["pads"]:
             li = layer_index.get(pad["layer"])
@@ -353,9 +374,74 @@ def main(src, out, silk_out=None):
             if len(ranked) > 1:
                 alts[n] = ranked[1:]
         parts = {n: sorted(v, key=natural_key) for n, v in members.items()}
-        components = {c["name"]: {"value": c["value"], "package": c["package"], "side": c["side"]}
-                      for c in lay["components"].values() if c["name"]}
+        for c in lay["components"].values():
+            if not c["name"]:
+                continue
+            box, approx = c["box"], 0
+            if box is None:                                 # no pads belong to it: mark where its name is printed
+                if c["pos"] is None:
+                    continue
+                box, approx = (c["pos"][0] - 1, c["pos"][1] - 1, c["pos"][0] + 1, c["pos"][1] + 1), 1
+            components.append(component_entry(c, box, dx, dy, approx))
         break
+
+    # Without a usable layout file, a pick-and-place list still locates the parts (as markers).
+    if not components:
+        for f in sorted(src.iterdir()):
+            if f.suffix.lower() not in (".txt", ".csv", ".pos", ".mnt", ".xy", ".pnp"):
+                continue
+            rows = pnp.read(f)
+            if len(rows) >= 2:
+                components = [component_entry(c, (c["x"] - 1, c["y"] - 1, c["x"] + 1, c["y"] + 1), 0, 0, 1)
+                              for c in rows]
+                break
+
+    # Protected boards: publish pads only. Traces, pours, vias and inner layers never leave the server.
+    if pads_only:
+        outer = [li for li, (name, _) in enumerate(layers) if name in ("top", "bottom")]
+        kept = {li: [] for li in outer}
+        if lay_pads is not None:
+            ftrees = {li: STRtree(flashes[li]) if flashes[li] else None for li in outer}
+            seen = {li: set() for li in outer}
+            for pad in lay_pads:
+                if not pad["comp"]:
+                    continue                                # a via or loose pad: not part of any component
+                pt = Point(pad["x"], pad["y"])
+                own = layer_index.get(pad["layer"])
+                for li in (outer if pad["tht"] else [own] if own in outer else []):
+                    hit = None
+                    if ftrees[li] is not None:
+                        hit = next((int(i) for i in ftrees[li].query(pt) if flashes[li][int(i)].contains(pt)), None)
+                    if hit is not None:
+                        if hit not in seen[li]:
+                            seen[li].add(hit)
+                            kept[li].append(flashes[li][hit])
+                    elif li == own:                         # drawn, not flashed: take the shape from the layout file
+                        shape = (Point(pad["x"], pad["y"]).buffer(pad["r"], quad_segs=QUAD_SEGS) if pad["tht"]
+                                 else Polygon(pad["outline"]) if len(pad["outline"]) >= 3 else None)
+                        if shape is not None and shape.is_valid and not shape.is_empty:
+                            kept[li].append(shape)
+        else:
+            kept = {li: list(flashes[li]) for li in outer}
+            lay6_note = lay6_note or "No layout file: via pads are shown too, since they cannot be told from component pads."
+        out_layers, all_kept = [], []
+        for li in outer:
+            entries = []
+            for shape in kept[li]:
+                pt = shape.representative_point()
+                hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
+                if hit is None:
+                    continue
+                entries.append({"n": net_of(offset[li] + hit),
+                                "b": [round(shape.bounds[0], 3), round(-shape.bounds[3], 3),
+                                      round(shape.bounds[2], 3), round(-shape.bounds[1], 3)],
+                                "d": poly_path(shape)})
+                all_kept.append(shape)
+            out_layers.append({"name": layers[li][0], "islands": entries})
+        pad_tree = STRtree(all_kept) if all_kept else None
+        out_holes = [h for h, (x, y, d) in zip(out_holes, holes)        # only holes that sit in a published pad
+                     if h[3] and pad_tree is not None
+                     and any(all_kept[int(i)].contains(Point(x, y)) for i in pad_tree.query(Point(x, y)))]
 
     allb = shapely.total_bounds(shapely.GeometryCollection([p for _, p in islands]))
     bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]
@@ -378,7 +464,7 @@ def main(src, out, silk_out=None):
             raw = gzip.compress(json.dumps(silk, separators=(",", ":")).encode(), 6)
             Path(silk_out).write_bytes(raw)
 
-    data = {"unit": "mm", "bbox": bbox, "silk": sorted(silk), "nets": len(net_id),
+    data = {"unit": "mm", "bbox": bbox, "silk": sorted(silk), "protected": bool(pads_only), "nets": len(net_id),
             "layers": out_layers, "holes": out_holes, "outline": outline,
             "names": names, "alts": alts, "parts": parts, "components": components}
     raw = json.dumps(data, separators=(",", ":")).encode()
@@ -386,12 +472,14 @@ def main(src, out, silk_out=None):
         raw = gzip.compress(raw, 6)
     Path(out).write_bytes(raw)
     # one summary line on stdout for the caller
-    print(json.dumps({"nets": len(net_id), "layers": [n for n, _ in layers], "holes": len(holes),
+    print(json.dumps({"nets": len(net_id), "layers": [l["name"] for l in out_layers], "holes": len(out_holes),
                       "named": len(names), "components": len(components), "note": lay6_note,
+                      "copper_layers": len(layers),
                       "width": round(bbox[2] - bbox[0], 2), "height": round(bbox[3] - bbox[1], 2)}))
     print(f"  {len(islands)} islands, {len(holes)} holes, {len(net_id)} nets, "
           f"{time.time() - t0:.1f}s, {Path(out).stat().st_size / 1e6:.1f} MB", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None,
+         pads_only=len(sys.argv) > 4 and sys.argv[4] == "pads-only")

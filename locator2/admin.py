@@ -62,14 +62,15 @@ def index(request: Request, msg: str = ""):
 
 @app.post("/boards")
 def upload(request: Request, title: str = Form(...), archive: UploadFile = File(...),
-           lay6: UploadFile | None = File(None)):
+           lay6: UploadFile | None = File(None), protected: str = Form("")):
     if not logged_in(request):
         return redirect("/login")
     title = title.strip()[:120]
     if not title:
         return redirect("/?msg=Give the board a title.")
     try:
-        store.create_board(title, archive.file, lay6.file if lay6 and lay6.filename else None)
+        store.create_board(title, archive.file, lay6.file if lay6 and lay6.filename else None,
+                           protected=bool(protected))
     except Exception as e:
         return redirect(f"/?msg=Upload failed: {e}")
     return redirect("/")
@@ -95,6 +96,10 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
         if action == "delete":
             store.delete_board(slug)
         elif action == "reprocess" and b["status"] != "processing":
+            store.start_processing(slug)
+        elif action == "protect" and b["status"] != "processing":
+            # hide the board while the new file is made, so the old copper is not served meanwhile
+            store.update_board(slug, protected=not b["protected"])
             store.start_processing(slug)
         elif action == "toggle":
             store.update_board(slug, public=not b["public"])

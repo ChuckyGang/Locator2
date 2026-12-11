@@ -24,7 +24,10 @@ async def revalidate(request, call_next):
 
 def summary(b):
     return {"slug": b["slug"], "title": b["title"], "nets": b["nets"], "holes": b["holes"],
-            "layers": json.loads(b["layers"] or "[]"), "width": b["width"], "height": b["height"]}
+            "layers": json.loads(b["layers"] or "[]"), "width": b["width"], "height": b["height"],
+            "protected": bool(b["protected"]),
+            # the real stack-up, also for protected boards that publish only two layers
+            "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]"))}
 
 
 @app.get("/api/boards")

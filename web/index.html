@@ -25,6 +25,32 @@
          font-weight: 600; background: #181b1f; color: #ffe14d; border: 1px solid #3a424a;
          box-shadow: 0 2px 8px rgba(0,0,0,.5); white-space: nowrap; z-index: 5; }
   #tip.unnamed { color: #8b949e; font-weight: 400; }
+  #tip.comp { color: #7fe9ff; }
+  #panel { max-height: calc(100vh - 24px); overflow-y: auto; }
+  #compbox { margin-top: 12px; border-top: 1px solid #2c3238; padding-top: 10px; }
+  #compbox summary { cursor: pointer; font-weight: 600; display: flex; justify-content: space-between; }
+  #compbox summary::before { content: '▸'; margin-right: 6px; color: #8b949e; }
+  #compbox[open] summary::before { content: '▾'; }
+  #compbox summary span { margin-left: auto; }
+  #complist { margin-top: 6px; }
+  .cat, .grp { display: flex; justify-content: space-between; gap: 8px; padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .cat:hover, .grp:hover { background: #252a30; }
+  .cat.open { font-weight: 600; }
+  .grp { padding-left: 18px; font-size: 13px; }
+  .grp i { color: #8b949e; font-style: normal; font-size: 12px; }
+  .cat.on, .grp.on { background: #17404a; color: #9ff0ff; }
+  .n { color: #8b949e; font-variant-numeric: tabular-nums; }
+  .on .n { color: inherit; }
+  .cat.none, .grp.none { opacity: 0.45; }
+  #cinfo { margin-top: 8px; font-size: 13px; color: #aab2ba; }
+  #cinfo:not(:empty) { padding-bottom: 8px; border-bottom: 1px solid #2c3238; }
+  #cinfo b { color: #7fe9ff; }
+  #cinfo .dim { color: #6c757d; font-size: 12px; }
+  #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
+  .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
+  .chip:hover { background: #17404a; color: #9ff0ff; }
+  .lcount { margin-left: 8px; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 600;
+            background: #252a30; color: #aab2ba; white-space: nowrap; vertical-align: middle; }
   #side { margin-left: 6px; padding: 3px 8px; border-radius: 10px; font-size: 12px; font-weight: 600;
           background: #3a2320; color: #ff9d94; white-space: nowrap; }
   #side.bottom { background: #1d2c47; color: #9cc3ff; }
@@ -62,6 +88,11 @@
   <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
   <datalist id="netlist"></datalist>
   <div id="info">Click a pad, hole or trace.</div>
+  <details id="compbox" hidden>
+    <summary>Components <span class="n" id="compcount"></span></summary>
+    <div id="cinfo"></div>
+    <div id="complist"></div>
+  </details>
 </div>
 <div id="status"></div>
 <div id="tip" hidden></div>
@@ -69,15 +100,15 @@
 'use strict';
 const THEMES = {
   Classic: { bg: '#101214', top: '#d9463e', bottom: '#3d7fe0', inner: ['#d69a2d', '#3fae6a', '#a56bd6', '#35b3b3'],
-             hi: '#ffe14d', silk: '#eceff1', outline: '#7a848e' },
+             hi: '#ffe14d', comp: '#39e6ff', silk: '#eceff1', outline: '#7a848e' },
   Green:   { bg: '#0a1a11', top: '#63d68f', bottom: '#1d7f52', inner: ['#b9cc4e', '#2fa59b', '#8fd1b0', '#5f8f3a'],
-             hi: '#ffd43b', silk: '#f4f7f2', outline: '#5f8a70' },
+             hi: '#ffd43b', comp: '#ff7ad9', silk: '#f4f7f2', outline: '#5f8a70' },
   Grey:    { bg: '#15171a', top: '#d0d4d9', bottom: '#6b737c', inner: ['#a0a7ae', '#878d94', '#b9bec4', '#7b8289'],
-             hi: '#ff9f1a', silk: '#fff3c4', outline: '#8a9199' },
+             hi: '#ff9f1a', comp: '#39e6ff', silk: '#fff3c4', outline: '#8a9199' },
   Blue:    { bg: '#081425', top: '#6fb1ff', bottom: '#2757a8', inner: ['#58d0e0', '#8f9cf5', '#3f8fb5', '#b0c4ff'],
-             hi: '#ffe14d', silk: '#ffffff', outline: '#5c7396' },
+             hi: '#ffe14d', comp: '#ff8a3d', silk: '#ffffff', outline: '#5c7396' },
   Light:   { bg: '#f3f2ee', top: '#c0392b', bottom: '#2b6cb0', inner: ['#b7791f', '#2f855a', '#805ad5', '#0f8f8f'],
-             hi: '#e6007a', silk: '#2a2f36', outline: '#555d66' },
+             hi: '#e6007a', comp: '#0b8f3a', silk: '#2a2f36', outline: '#555d66' },
 };
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('locator2.' + k)) ?? d; } catch { return d; } },
@@ -103,6 +134,8 @@ const info = document.getElementById('info'), statusEl = document.getElementById
 let board = null, layers = [], holesPath = null, outlinePath = null;
 let view = { s: 1, tx: 0, ty: 0, flip: false };
 let sel = null, selPaths = [], selPlanes = [], selHoles = null, dirty = true;
+let selRings = null;      // protected boards: ring each highlighted pad so it can be found when zoomed out
+let compSel = null, compFocus = null, openCat = null, cats = [];   // component locator state
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
 
 function resize() {
@@ -139,7 +172,7 @@ function draw() {
   const order = view.flip ? layers : [...layers].reverse();
   for (const L of order) {
     if (!L.on) continue;
-    ctx.globalAlpha = sel ? 0.22 : 0.8;
+    ctx.globalAlpha = sel ? 0.22 : compSel ? 0.4 : 0.8;
     ctx.fillStyle = L.color;
     ctx.fill(L.path, 'evenodd');
   }
@@ -161,28 +194,51 @@ function draw() {
   ctx.globalAlpha = 1;
   ctx.fillStyle = theme.bg;
   ctx.fill(holesPath);
+  if (sel && selRings) {
+    ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
+    const r = 7 / view.s;
+    ctx.beginPath();
+    for (const [x, y, half] of selRings) if (half < r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 7); }
+    ctx.stroke();
+  }
   if (sel && selHoles) {
     ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
     ctx.stroke(selHoles);
+  }
+  if (compSel) {                // located components on the side being looked at
+    const sideKey = view.flip ? 'b' : 't', minR = 6 / view.s;
+    ctx.fillStyle = ctx.strokeStyle = theme.comp;
+    for (const c of compSel.comps) {
+      if (c.s !== sideKey) continue;
+      const [x0, y0, x1, y1] = c.b, focus = c === compFocus;
+      ctx.globalAlpha = 0.35; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.globalAlpha = 1; ctx.lineWidth = (focus ? 3 : 1.5) / view.s;
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      if (focus || Math.max(x1 - x0, y1 - y0) / 2 < minR) {     // too small to see: ring it
+        ctx.beginPath(); ctx.arc((x0 + x1) / 2, (y0 + y1) / 2, focus ? Math.max(minR * 2, (x1 - x0 + y1 - y0) / 2) : minR, 0, 7); ctx.stroke();
+      }
+    }
   }
   ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
 }
 function loop() { draw(); requestAnimationFrame(loop); }
 
+const idleText = () => board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace.';
 // sel is a Set of net ids, or null
 function selectNets(ids, label) {
   ids = ids.filter(n => n > 0);
-  selPaths = []; selPlanes = []; selHoles = null;
+  selPaths = []; selPlanes = []; selHoles = null; selRings = null;
   // keep the search box in step with what is selected
   if (ids.length || !label)      // a failed search keeps what was typed
     document.getElementById('search').value =
       ids.length === 1 ? (board.names[ids[0]] || '') : (ids.length ? label || '' : '');
   if (!ids.length) {
-    sel = null; info.textContent = label || 'Click a pad, hole or trace.';
+    sel = null; info.textContent = label || idleText();
     history.replaceState(null, '', location.pathname + location.search); dirty = true; return;
   }
   sel = new Set(ids);
+  if (compSel) selectComps(null);       // a highlighted net replaces located parts
   const per = [];
   for (const L of layers) {
     const p = new Path2D(), big = new Path2D(); let k = 0, kb = 0;
@@ -190,13 +246,17 @@ function selectNets(ids, label) {
       if (isl.plane) { big.addPath(isl.path); kb++; } else { p.addPath(isl.path); k++; }
     }
     selPaths[L.i] = k ? p : null; selPlanes[L.i] = kb ? big : null;
+    if (board.protected && L.on) {
+      selRings = selRings || [];
+      for (const isl of L.islands) if (sel.has(isl.n))
+        selRings.push([(isl.b[0] + isl.b[2]) / 2, (isl.b[1] + isl.b[3]) / 2, Math.max(isl.b[2] - isl.b[0], isl.b[3] - isl.b[1]) / 2]);
+    }
     if (k || kb) per.push(L.name);
   }
   selHoles = new Path2D(); let nh = 0;
   for (const [x, y, d, hn] of board.holes) if (sel.has(hn)) {
     selHoles.moveTo(x + d / 2, y); selHoles.arc(x, y, d / 2, 0, 7); nh++;
   }
-  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let html;
   if (ids.length === 1) {
     const n = ids[0], name = board.names[n], alts = board.alts[n];
@@ -205,11 +265,12 @@ function selectNets(ids, label) {
   } else {
     html = `<b>${esc(label)}</b> <span class="dim">${ids.length} separate nets</span>`;
   }
-  html += `<br>${nh} holes · ${per.join(', ')}`;
+  html += board.protected ? `<br>${selRings ? selRings.length : 0} pads on the shown layers`
+                          : `<br>${nh} holes · ${per.join(', ')}`;
   const parts = [...new Set(ids.flatMap(n => board.parts[n] || []))];
   if (parts.length) {
     const shown = parts.slice(0, 60).map(c => {
-      const v = board.components[c] && board.components[c].value;
+      const v = board.compValue[c];
       return `<span title="${esc(v || '')}">${esc(c)}</span>`;
     });
     html += `<div class="parts">${shown.join(' ')}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
@@ -227,6 +288,98 @@ function searchName(text) {
   if (/^#?\d+$/.test(q)) return selectNets([+q.replace('#', '')]);
   selectNets([], `No net is named “${text.trim()}”.`);
 }
+
+// ---- component locator ----
+const CATS = [['Capacitors', ['C']], ['Resistors', ['R']], ['Resistor packs', ['RP', 'RN']], ['Inductors', ['L']],
+  ['Ferrite beads', ['FB']], ['Diodes', ['D']], ['LEDs', ['LED']], ['Transistors', ['Q', 'T']], ['ICs', ['U', 'IC']],
+  ['Hybrids', ['HY']], ['Crystals and oscillators', ['Y', 'X', 'XTAL', 'OSC']], ['Connectors', ['CN', 'CON', 'P']],
+  ['Jumpers', ['J', 'JP']], ['Fuses', ['F']], ['Switches', ['SW', 'S']], ['Batteries', ['BT']], ['Trimmers', ['VR', 'VC']]];
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function buildCats() {
+  const byLabel = new Map();
+  for (const c of board.components) {
+    const prefix = (/^[A-Za-z]+/.exec(c.n) || [''])[0].toUpperCase();
+    const known = CATS.findIndex(([, ps]) => ps.includes(prefix));
+    const label = known >= 0 ? CATS[known][0] : prefix ? `Other (${prefix})` : 'Other';
+    if (!byLabel.has(label)) byLabel.set(label, { label, order: known >= 0 ? known : 100, comps: [], groups: new Map() });
+    const cat = byLabel.get(label), key = c.v + '\u0001' + c.p;
+    cat.comps.push(c);
+    if (!cat.groups.has(key)) cat.groups.set(key, { key, v: c.v, p: c.p, comps: [] });
+    cat.groups.get(key).comps.push(c);
+  }
+  cats = [...byLabel.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  for (const cat of cats)
+    cat.groups = [...cat.groups.values()].sort((a, b) => b.comps.length - a.comps.length ||
+      a.v.localeCompare(b.v, undefined, { numeric: true }));
+}
+// All counts are for the side being looked at: that is what has to be populated there.
+const onSide = comps => comps.filter(c => c.s === (view.flip ? 'b' : 't')).length;
+function renderComps() {
+  let html = '';
+  for (const cat of cats) {
+    const open = cat.label === openCat, all = compSel && compSel.cat === cat && !compSel.group, n = onSide(cat.comps);
+    html += `<div class="cat${open ? ' open' : ''}${all ? ' on' : ''}${n ? '' : ' none'}" data-cat="${esc(cat.label)}"><span>${esc(cat.label)}</span><span class="n">${n}</span></div>`;
+    if (!open) continue;
+    const rows = cat.groups.map(g => [g, onSide(g.comps)]).sort((a, b) => b[1] - a[1]);
+    for (const [g, k] of rows) {
+      const on = compSel && compSel.group === g;
+      html += `<div class="grp${on ? ' on' : ''}${k ? '' : ' none'}" data-cat="${esc(cat.label)}" data-key="${esc(g.key)}"><span>${esc(g.v || '(no value)')} <i>${esc(g.p)}</i></span><span class="n">${k}</span></div>`;
+    }
+  }
+  document.getElementById('complist').innerHTML = html;
+  document.getElementById('compcount').textContent = `${onSide(board.components)} on ${view.flip ? 'bottom' : 'top'}`;
+  renderCompInfo();
+}
+function renderCompInfo() {
+  const el = document.getElementById('cinfo');
+  if (!compSel) { el.innerHTML = ''; return; }
+  const here = compSel.comps.filter(c => c.s === (view.flip ? 'b' : 't')), other = compSel.comps.length - here.length;
+  const what = compSel.group ? `${esc(compSel.group.v || '(no value)')} ${esc(compSel.group.p)}` : esc(compSel.cat.label);
+  let html = `<b>${here.length} × ${what}</b> on the ${view.flip ? 'bottom' : 'top'} side` +
+    (other ? `<br><span class="dim">${other} more on the ${view.flip ? 'top' : 'bottom'} side</span>` : '');
+  const sorted = [...here].sort((a, b) => a.n.localeCompare(b.n, undefined, { numeric: true }));
+  html += `<div class="parts">${sorted.slice(0, 200).map(c =>
+    `<span class="chip" data-name="${esc(c.n)}" title="${esc(c.v)} ${esc(c.p)}">${esc(c.n)}</span>`).join(' ')}` +
+    `${sorted.length > 200 ? ` <span class="dim">+${sorted.length - 200} more</span>` : ''}</div>`;
+  el.innerHTML = html;
+}
+function selectComps(cat, group) {
+  compFocus = null;
+  if (!cat) { compSel = null; }
+  else {
+    compSel = { cat, group: group || null, comps: group ? group.comps : cat.comps };
+    if (sel) selectNets([]);            // locating parts replaces a highlighted net
+  }
+  renderComps(); dirty = true;
+}
+function focusComp(c) {
+  if ((c.s === 'b') !== view.flip) document.getElementById('flip').click();
+  compFocus = c;
+  const cx = (c.b[0] + c.b[2]) / 2, cy = (c.b[1] + c.b[3]) / 2;
+  view.s = Math.max(view.s, 9);
+  view.tx = cv.clientWidth / 2 - (view.flip ? -1 : 1) * view.s * cx;
+  view.ty = cv.clientHeight / 2 - view.s * cy;
+  dirty = true;
+}
+function compAt(x, y) {         // a located component under a board point, on the side being looked at
+  if (!compSel) return null;
+  const sideKey = view.flip ? 'b' : 't', pad = 3 / view.s;
+  return compSel.comps.find(c => c.s === sideKey && x >= c.b[0] - pad && x <= c.b[2] + pad && y >= c.b[1] - pad && y <= c.b[3] + pad) || null;
+}
+document.getElementById('complist').addEventListener('click', e => {
+  const row = e.target.closest('[data-cat]'); if (!row) return;
+  const cat = cats.find(c => c.label === row.dataset.cat);
+  if (row.dataset.key !== undefined) {
+    const g = cat.groups.find(g => g.key === row.dataset.key);
+    return compSel && compSel.group === g ? selectComps(cat) : selectComps(cat, g);
+  }
+  if (openCat === cat.label) { openCat = null; selectComps(null); }      // click an open type again to close it
+  else { openCat = cat.label; selectComps(cat); }
+});
+document.getElementById('cinfo').addEventListener('click', e => {
+  const chip = e.target.closest('.chip'); if (!chip || !compSel) return;
+  const c = compSel.comps.find(c => c.n === chip.dataset.name); if (c) focusComp(c);
+});
 
 function pick(px, py) {
   const [x, y] = toBoard(px, py);
@@ -276,11 +429,12 @@ function hideTip() { tip.hidden = true; hoverAt = null; }
 function showTip() {
   hoverQueued = false;
   if (!hoverAt || !board || ptrs.size) return hideTip();
-  const [px, py] = hoverAt, n = pick(px, py);
-  if (!n) { tip.hidden = true; return; }
-  const name = board.names[n];
+  const [px, py] = hoverAt, comp = compAt(...toBoard(px, py)), n = comp ? 0 : pick(px, py);
+  if (!n && !comp) { tip.hidden = true; return; }
+  const name = comp ? [comp.n, comp.v, comp.p].filter(Boolean).join(' · ') : board.names[n];
   tip.textContent = name || `net #${n}`;
   tip.classList.toggle('unnamed', !name);
+  tip.classList.toggle('comp', !!comp);
   tip.hidden = false;
   const w = tip.offsetWidth, x = px + 14 + w > cv.clientWidth ? px - 14 - w : px + 14;
   tip.style.left = x + 'px'; tip.style.top = Math.max(4, py - 30) + 'px';
@@ -300,7 +454,7 @@ function up(e) {
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 cv.addEventListener('wheel', e => { e.preventDefault(); tip.hidden = true; zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
 window.addEventListener('resize', resize);
-window.addEventListener('keydown', e => { if (e.key === 'Escape') selectNets([]); });
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { selectNets([]); openCat = null; selectComps(null); } });
 document.getElementById('fit').onclick = fit;
 document.getElementById('flip').onclick = () => {
   const [cx, cy] = toBoard(cv.clientWidth / 2, cv.clientHeight / 2);
@@ -309,6 +463,8 @@ document.getElementById('flip').onclick = () => {
   showSide();
 };
 function showSide() {
+  if (cats.length) renderComps();
+  compFocus = compFocus && (compFocus.s === 'b') === view.flip ? compFocus : null;
   const el = document.getElementById('side');
   el.textContent = view.flip ? 'Bottom side' : 'Top side';
   el.classList.toggle('bottom', view.flip);
@@ -322,10 +478,10 @@ function showList(list, missing) {
     const a = document.createElement('a');
     a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
     const s = document.createElement('span');
-    s.textContent = `${b.layers.length} layers · ${b.width} × ${b.height} mm`;
+    s.textContent = `${b.copper_layers} layers · ${b.width} × ${b.height} mm`;
     a.appendChild(s); box.appendChild(a);
   }
-  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'themerow']) document.getElementById(id).hidden = true;
+  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
 }
 
 async function load() {
@@ -337,7 +493,7 @@ async function load() {
   const meta = list.find(b => b.slug === slug);
   if (!meta) { showList(list, slug); return; }
   board = await (await fetch(`api/boards/${encodeURIComponent(slug)}/geometry`)).json();
-  board.name = meta.title;
+  board.name = meta.title; board.copperLayers = meta.copper_layers;
   if (board.silk && board.silk.length) {
     fetch(`api/boards/${encodeURIComponent(slug)}/silk`).then(r => r.json()).then(data => {
       silk = {};
@@ -364,6 +520,12 @@ async function load() {
   for (const [x1, y1, x2, y2] of board.outline) { outlinePath.moveTo(x1, y1); outlinePath.lineTo(x2, y2); }
 
   document.getElementById('title').textContent = board.name;
+  if (board.copperLayers) {
+    const tag = document.createElement('span');
+    tag.className = 'lcount'; tag.textContent = `${board.copperLayers} layers`;
+    document.getElementById('title').appendChild(tag);
+  }
+  document.title = `${board.name} · Locator2`;
   const box = document.getElementById('layers');
   for (const L of layers) {
     const lab = document.createElement('label');
@@ -390,7 +552,13 @@ async function load() {
   document.getElementById('themerow').hidden = false;
   applyTheme();
   board.names = board.names || {}; board.alts = board.alts || {};
-  board.parts = board.parts || {}; board.components = board.components || {};
+  board.parts = board.parts || {};
+  board.components = Array.isArray(board.components) ? board.components : [];
+  board.compValue = Object.fromEntries(board.components.map(c => [c.n, [c.v, c.p].filter(Boolean).join(' ')]));
+  if (board.components.length) {
+    buildCats(); renderComps();
+    document.getElementById('compbox').hidden = false;
+  }
   const uniq = [...new Set(Object.values(board.names))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   if (uniq.length) {
     const dl = document.getElementById('netlist');
@@ -406,7 +574,8 @@ async function load() {
   const nm = /name=([^&]+)/.exec(location.hash); if (nm) searchName(decodeURIComponent(nm[1]));
   const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
   if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
-  statusEl.textContent = `${board.nets} nets · ${board.holes.length} holes · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  info.textContent = idleText();
+  statusEl.textContent = (board.protected ? 'Traces are not published for this board · ' : '') + `${board.nets} nets · ${board.holes.length} holes · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   loop();
 }
 load().catch(e => { document.getElementById('title').textContent = 'Failed to load: ' + e.message; });

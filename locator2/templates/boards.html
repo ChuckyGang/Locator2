@@ -12,6 +12,7 @@
   <input type="text" name="title" placeholder="Board title" required maxlength="120">
   <label class="muted">Gerber zip <input type="file" name="archive" accept=".zip" required></label>
   <label class="muted">Sprint Layout file, optional <input type="file" name="lay6" accept=".lay6"></label>
+  <label class="muted"><input type="checkbox" name="protected" value="1"> Protected: publish pads only, no traces</label>
   <button class="primary">Upload</button>
   <div class="muted">The zip holds the copper Gerber files and the drill file. A .lay6 file adds net names and components.</div>
 </form>
@@ -20,7 +21,7 @@
 <div class="card">
 {% if boards %}
 <table>
-  <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th></th></tr>
+  <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th>Copper</th><th></th></tr>
   {% for b in boards %}
   <tr>
     <td>
@@ -28,10 +29,10 @@
         <input type="text" name="title" value="{{ b.title }}" maxlength="120">
         <button>Rename</button>
       </form>
-      <div class="muted">{{ b.slug }}</div>
+      <div class="muted">{{ b.slug }}{% if b.copper_layers %} · {{ b.copper_layers }} layers{% endif %}</div>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
-    <td class="muted">{% if b.status == 'ready' %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% endif %}{% if b.note %}<br><span class="failed">{{ b.note }}</span>{% endif %}{% endif %}
+    <td class="muted">{% if b.status == 'ready' %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
       {% if b.status != 'processing' %}
       <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
         <input type="file" name="lay6" accept=".lay6" required>
@@ -41,6 +42,11 @@
     <td>
       <form method="post" action="/boards/{{ b.slug }}/toggle">
         <button>{{ 'Public' if b.public else 'Hidden' }}</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" action="/boards/{{ b.slug }}/protect">
+        <button title="Protected boards publish pads only: no traces, pours, vias or inner layers">{{ 'Pads only' if b.protected else 'Full' }}</button>
       </form>
     </td>
     <td>

@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 
 # columns added after the first release: name -> definition
-ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT"}
+ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
+                 "protected": "INTEGER NOT NULL DEFAULT 0", "copper_layers": "INTEGER"}
 
 
 def db():
@@ -152,7 +153,7 @@ def save_lay6(slug, fileobj):
         shutil.copyfileobj(fileobj, out)
 
 
-def create_board(title, fileobj, lay6_file=None):
+def create_board(title, fileobj, lay6_file=None, protected=False):
     """Store an uploaded gerber zip and start processing it. Returns the slug."""
     base = slugify(title)
     slug, n = base, 2
@@ -166,8 +167,9 @@ def create_board(title, fileobj, lay6_file=None):
         shutil.rmtree(BOARDS / slug, ignore_errors=True)
         raise
     with db() as con:
-        con.execute("INSERT INTO boards(slug,title,status,created) VALUES(?,?,?,?)",
-                    (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        con.execute("INSERT INTO boards(slug,title,status,created,protected) VALUES(?,?,?,?,?)",
+                    (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     1 if protected else 0))
     start_processing(slug)
     return slug
 
@@ -183,8 +185,10 @@ def _process(slug):
     tmp = out.with_suffix(".tmp.gz")
     silk_tmp = BOARDS / slug / "silk.tmp.gz"
     try:
+        # A protected board gets a pads-only file; the full copper is never written to the public data.
+        mode = ["pads-only"] if get_board(slug)["protected"] else []
         r = subprocess.run([sys.executable, "-m", "locator2.extract", str(BOARDS / slug / "src"), str(tmp),
-                            str(silk_tmp)],
+                            str(silk_tmp), *mode],
                            capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
@@ -196,9 +200,9 @@ def _process(slug):
             silk_path(slug).unlink(missing_ok=True)
         with db() as con:
             con.execute("UPDATE boards SET status='ready', error=NULL, nets=?, holes=?, layers=?, width=?, height=?, "
-                        "named=?, components=?, note=? WHERE slug=?",
+                        "named=?, components=?, note=?, copper_layers=? WHERE slug=?",
                         (info["nets"], info["holes"], json.dumps(info["layers"]), info["width"], info["height"],
-                         info["named"], info["components"], info["note"], slug))
+                         info["named"], info["components"], info["note"], info["copper_layers"], slug))
     except Exception as e:
         tmp.unlink(missing_ok=True)
         silk_tmp.unlink(missing_ok=True)
@@ -214,8 +218,10 @@ def delete_board(slug):
     shutil.rmtree(BOARDS / slug, ignore_errors=True)
 
 
-def update_board(slug, title=None, public=None):
+def update_board(slug, title=None, public=None, protected=None):
     with db() as con:
+        if protected is not None:
+            con.execute("UPDATE boards SET protected=? WHERE slug=?", (1 if protected else 0, slug))
         if title:
             con.execute("UPDATE boards SET title=? WHERE slug=?", (title, slug))
         if public is not None:

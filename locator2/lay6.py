@@ -86,8 +86,10 @@ def read(path):
     for o in objs:
         if o["type"] != T_TEXT or not o["comp"]:
             continue
-        c = components.setdefault(o["comp"], {"name": "", "value": "", "package": "", "side": ""})
+        c = components.setdefault(o["comp"], {"name": "", "value": "", "package": "", "side": "",
+                                              "box": None, "pos": None})
         if o["shape"] == 1:
+            c["pos"] = (o["x"] / 10000, o["y"] / 10000)     # where the name is printed; a fallback position
             c["name"] = o["text"].strip()
             c["package"] = o["component"]["package"].strip()
             c["side"] = "bottom" if o["layer"] == 4 else "top"
@@ -102,6 +104,18 @@ def read(path):
         # an SMD pad's own x/y is not its position; the centre of its outline is
         x = sum(p[0] for p in pts) / len(pts) / 10000
         y = sum(p[1] for p in pts) / len(pts) / 10000
+        outline = [(p[0] / 10000, p[1] / 10000) for p in pts]
+        radius = (max(p[0] for p in outline) - min(p[0] for p in outline)) / 2 or 0.5
         pads.append({"x": x, "y": y, "layer": LAYER_NAMES[o["layer"]], "tht": o["type"] == T_THT_PAD,
-                     "label": o["marker"].strip(), "comp": o["comp"]})
+                     "label": o["marker"].strip(), "comp": o["comp"], "outline": outline, "r": radius})
+        c = components.get(o["comp"])
+        if c is not None:                                   # grow the component's box to cover this pad
+            xs, ys = [p[0] / 10000 for p in pts], [p[1] / 10000 for p in pts]
+            if o["type"] == T_THT_PAD:                      # two points: left and right edge of a round pad
+                r = (max(xs) - min(xs)) / 2 or 0.5
+                ext = (x - r, y - r, x + r, y + r)
+            else:
+                ext = (min(xs), min(ys), max(xs), max(ys))
+            b = c["box"]
+            c["box"] = ext if b is None else (min(b[0], ext[0]), min(b[1], ext[1]), max(b[2], ext[2]), max(b[3], ext[3]))
     return {"pads": pads, "components": components}
