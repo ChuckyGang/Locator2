@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block head %}{% if busy %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block body %}
+<header>
+  <h1>Locator2 admin</h1>
+  <form method="post" action="/logout"><button>Log out</button></form>
+</header>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+
+<h2>Add a board</h2>
+<form class="card row" method="post" action="/boards" enctype="multipart/form-data">
+  <input type="text" name="title" placeholder="Board title" required maxlength="120">
+  <label class="muted">Gerber zip <input type="file" name="archive" accept=".zip" required></label>
+  <label class="muted">Sprint Layout file, optional <input type="file" name="lay6" accept=".lay6"></label>
+  <button class="primary">Upload</button>
+  <div class="muted">The zip holds the copper Gerber files and the drill file. A .lay6 file adds net names and components.</div>
+</form>
+
+<h2>Boards</h2>
+<div class="card">
+{% if boards %}
+<table>
+  <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th></th></tr>
+  {% for b in boards %}
+  <tr>
+    <td>
+      <form method="post" action="/boards/{{ b.slug }}/rename" class="row">
+        <input type="text" name="title" value="{{ b.title }}" maxlength="120">
+        <button>Rename</button>
+      </form>
+      <div class="muted">{{ b.slug }}</div>
+    </td>
+    <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
+    <td class="muted">{% if b.status == 'ready' %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% endif %}{% if b.note %}<br><span class="failed">{{ b.note }}</span>{% endif %}{% endif %}
+      {% if b.status != 'processing' %}
+      <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
+        <input type="file" name="lay6" accept=".lay6" required>
+        <button>{{ 'Replace' if b.named else 'Add' }} .lay6</button>
+      </form>
+      {% endif %}</td>
+    <td>
+      <form method="post" action="/boards/{{ b.slug }}/toggle">
+        <button>{{ 'Public' if b.public else 'Hidden' }}</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" action="/boards/{{ b.slug }}/reprocess"><button>Reprocess</button></form>
+      <form method="post" action="/boards/{{ b.slug }}/delete"
+            data-title="{{ b.title }}"
+            onsubmit="return confirm('Delete ' + this.dataset.title + ' and its files?')"><button class="danger">Delete</button></form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<span class="muted">No boards yet.</span>
+{% endif %}
+</div>
+{% endblock %}

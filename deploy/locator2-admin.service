@@ -1,0 +1,19 @@
+[Unit]
+Description=Locator2 admin site
+After=network.target
+
+[Service]
+User=locator2
+Group=locator2
+WorkingDirectory=/opt/locator2
+Environment=LOCATOR2_DATA=/var/lib/locator2
+ExecStart=/opt/locator2/.venv/bin/uvicorn locator2.admin:app --host 0.0.0.0 --port 8081
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/locator2
+
+[Install]
+WantedBy=multi-user.target

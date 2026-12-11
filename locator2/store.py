@@ -1,0 +1,228 @@
+"""Data directory, database and board processing shared by both apps."""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
+BOARDS = DATA / "boards"
+DB_PATH = DATA / "locator2.db"
+
+MAX_FILES = 200
+MAX_UNPACKED = 300 * 1024 * 1024        # bytes, whole archive unpacked
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS boards (
+    slug     TEXT PRIMARY KEY,
+    title    TEXT NOT NULL,
+    status   TEXT NOT NULL,              -- processing | ready | failed
+    error    TEXT,
+    public   INTEGER NOT NULL DEFAULT 1,
+    nets     INTEGER,
+    holes    INTEGER,
+    layers   TEXT,                       -- JSON list of layer names
+    width    REAL,
+    height   REAL,
+    created  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+# columns added after the first release: name -> definition
+ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT"}
+
+
+def db():
+    DATA.mkdir(parents=True, exist_ok=True)
+    BOARDS.mkdir(exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    have = {r["name"] for r in con.execute("PRAGMA table_info(boards)")}
+    for col, definition in ADDED_COLUMNS.items():
+        if col not in have:
+            con.execute(f"ALTER TABLE boards ADD COLUMN {col} {definition}")
+    return con
+
+
+# ---- settings: admin password and session secret ----
+
+def get_setting(key):
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_setting(key, value):
+    with db() as con:
+        con.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def session_secret():
+    s = get_setting("session_secret")
+    if not s:
+        s = secrets.token_hex(32)
+        set_setting("session_secret", s)
+    return s
+
+
+def set_password(password):
+    salt = secrets.token_bytes(16)
+    h = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26)
+    set_setting("admin_password", salt.hex() + ":" + h.hex())
+
+
+def check_password(password):
+    stored = get_setting("admin_password")
+    if not stored:
+        return False
+    salt, h = (bytes.fromhex(x) for x in stored.split(":"))
+    got = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26)
+    return hmac.compare_digest(got, h)
+
+
+# ---- boards ----
+
+def slugify(text):
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:63]
+    return s or "board"
+
+
+def list_boards(public_only=False):
+    q = "SELECT * FROM boards"
+    if public_only:
+        q += " WHERE public=1 AND status='ready'"
+    with db() as con:
+        return [dict(r) for r in con.execute(q + " ORDER BY title COLLATE NOCASE")]
+
+
+def get_board(slug):
+    with db() as con:
+        row = con.execute("SELECT * FROM boards WHERE slug=?", (slug,)).fetchone()
+    return dict(row) if row else None
+
+
+def geometry_path(slug):
+    return BOARDS / slug / "geometry.json.gz"
+
+
+def silk_path(slug):
+    return BOARDS / slug / "silk.json.gz"
+
+
+def unpack_zip(fileobj, dest):
+    """Unpack an uploaded archive flat into dest, refusing anything suspicious."""
+    dest.mkdir(parents=True)
+    with zipfile.ZipFile(fileobj) as z:
+        infos = [i for i in z.infolist() if not i.is_dir()]
+        if len(infos) > MAX_FILES:
+            raise ValueError(f"archive has more than {MAX_FILES} files")
+        if sum(i.file_size for i in infos) > MAX_UNPACKED:
+            raise ValueError("archive is too large when unpacked")
+        seen = set()
+        for i in infos:
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(i.filename.replace("\\", "/")).name)
+            if not name or name.startswith(".") or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            with z.open(i) as src, open(dest / name, "wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def save_lay6(slug, fileobj):
+    """Store a Sprint Layout file next to the gerbers, replacing any earlier one."""
+    src = BOARDS / slug / "src"
+    for old in src.glob("*.lay6"):
+        old.unlink()
+    with open(src / "board.lay6", "wb") as out:
+        shutil.copyfileobj(fileobj, out)
+
+
+def create_board(title, fileobj, lay6_file=None):
+    """Store an uploaded gerber zip and start processing it. Returns the slug."""
+    base = slugify(title)
+    slug, n = base, 2
+    while get_board(slug) or (BOARDS / slug).exists():
+        slug, n = f"{base[:60]}-{n}", n + 1
+    try:
+        unpack_zip(fileobj, BOARDS / slug / "src")
+        if lay6_file is not None:
+            save_lay6(slug, lay6_file)
+    except Exception:
+        shutil.rmtree(BOARDS / slug, ignore_errors=True)
+        raise
+    with db() as con:
+        con.execute("INSERT INTO boards(slug,title,status,created) VALUES(?,?,?,?)",
+                    (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    start_processing(slug)
+    return slug
+
+
+def start_processing(slug):
+    with db() as con:
+        con.execute("UPDATE boards SET status='processing', error=NULL WHERE slug=?", (slug,))
+    threading.Thread(target=_process, args=(slug,), daemon=True).start()
+
+
+def _process(slug):
+    out = geometry_path(slug)
+    tmp = out.with_suffix(".tmp.gz")
+    silk_tmp = BOARDS / slug / "silk.tmp.gz"
+    try:
+        r = subprocess.run([sys.executable, "-m", "locator2.extract", str(BOARDS / slug / "src"), str(tmp),
+                            str(silk_tmp)],
+                           capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
+        info = json.loads(r.stdout.strip().splitlines()[-1])
+        tmp.replace(out)
+        if silk_tmp.exists():
+            silk_tmp.replace(silk_path(slug))
+        else:
+            silk_path(slug).unlink(missing_ok=True)
+        with db() as con:
+            con.execute("UPDATE boards SET status='ready', error=NULL, nets=?, holes=?, layers=?, width=?, height=?, "
+                        "named=?, components=?, note=? WHERE slug=?",
+                        (info["nets"], info["holes"], json.dumps(info["layers"]), info["width"], info["height"],
+                         info["named"], info["components"], info["note"], slug))
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        silk_tmp.unlink(missing_ok=True)
+        with db() as con:
+            con.execute("UPDATE boards SET status='failed', error=? WHERE slug=?", (str(e)[:500], slug))
+
+
+def delete_board(slug):
+    if not SLUG_RE.match(slug):
+        return
+    with db() as con:
+        con.execute("DELETE FROM boards WHERE slug=?", (slug,))
+    shutil.rmtree(BOARDS / slug, ignore_errors=True)
+
+
+def update_board(slug, title=None, public=None):
+    with db() as con:
+        if title:
+            con.execute("UPDATE boards SET title=? WHERE slug=?", (title, slug))
+        if public is not None:
+            con.execute("UPDATE boards SET public=? WHERE slug=?", (1 if public else 0, slug))
+
+
+def recover_interrupted():
+    """Boards left 'processing' by a restart are marked failed so they can be retried."""
+    with db() as con:
+        con.execute("UPDATE boards SET status='failed', error='interrupted by a restart' WHERE status='processing'")

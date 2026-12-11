@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block body %}
+<header><h1>Locator2 admin</h1></header>
+{% if error %}<div class="msg">{{ error }}</div>{% endif %}
+{% if no_password %}
+<div class="msg">No admin password is set yet. On the server run
+  <code>python -m locator2.cli set-password</code>.</div>
+{% endif %}
+<form class="card row" method="post" action="/login">
+  <input type="password" name="password" placeholder="Password" autofocus required>
+  <button class="primary">Log in</button>
+</form>
+{% endblock %}

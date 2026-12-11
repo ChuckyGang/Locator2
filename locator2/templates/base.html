@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Locator2 admin</title>
+{% block head %}{% endblock %}
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #101214; color: #d8dce0; font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 16px; margin: 28px 0 10px; }
+  .card { background: #181b1f; border: 1px solid #2c3238; border-radius: 8px; padding: 16px; }
+  input[type=text], input[type=password], input[type=file] { background: #101214; color: inherit;
+      border: 1px solid #3a424a; border-radius: 6px; padding: 7px 9px; font: inherit; }
+  button { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px;
+           padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #2f363d; }
+  button.primary { background: #2f6fd0; border-color: #2f6fd0; color: #fff; }
+  button.danger:hover { background: #8a2b26; border-color: #8a2b26; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #2c3238; vertical-align: top; }
+  th { color: #8b949e; font-weight: 500; font-size: 13px; }
+  td form { display: inline; }
+  .muted { color: #8b949e; font-size: 13px; }
+  .msg { background: #3a2a12; border: 1px solid #6b4c1a; border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
+  .ready { color: #4fc37a; } .failed { color: #ef6b62; } .processing { color: #e0b040; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body><main>{% block body %}{% endblock %}</main></body>
+</html>

@@ -10,42 +10,100 @@
   html, body { margin: 0; height: 100%; background: #101214; color: #d8dce0;
                font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
-  #panel { position: absolute; top: 12px; left: 12px; width: 220px; padding: 12px 14px;
+  #panel { position: absolute; top: 12px; left: 12px; width: 270px; padding: 12px 14px;
            background: rgba(24,27,31,.92); border: 1px solid #2c3238; border-radius: 8px; }
   #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
   #panel label { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
-  .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  input.sw { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 3px; background: none; cursor: pointer; flex: none; }
+  input.sw::-webkit-color-swatch-wrapper { padding: 0; }
+  input.sw::-webkit-color-swatch, input.sw::-moz-color-swatch { border: 0; border-radius: 3px; }
+  select { background: #101214; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 3px 6px; font: inherit; margin-left: auto; }
+  #themerow { margin-top: 4px; cursor: default; }
+  span.sw.silk { width: 18px; height: 18px; border-radius: 3px; flex: none; background: #eceff1;
+                 box-shadow: inset 0 0 0 1px #3a424a; }
+  #tip { position: absolute; pointer-events: none; padding: 3px 8px; border-radius: 6px; font-size: 13px;
+         font-weight: 600; background: #181b1f; color: #ffe14d; border: 1px solid #3a424a;
+         box-shadow: 0 2px 8px rgba(0,0,0,.5); white-space: nowrap; z-index: 5; }
+  #tip.unnamed { color: #8b949e; font-weight: 400; }
+  #side { margin-left: 6px; padding: 3px 8px; border-radius: 10px; font-size: 12px; font-weight: 600;
+          background: #3a2320; color: #ff9d94; white-space: nowrap; }
+  #side.bottom { background: #1d2c47; color: #9cc3ff; }
   hr { border: 0; border-top: 1px solid #2c3238; margin: 10px 0; }
   button { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px;
            padding: 5px 10px; font: inherit; cursor: pointer; }
   button:hover { background: #2f363d; }
   #info { margin-top: 10px; min-height: 3.2em; color: #aab2ba; }
   #info b { color: #ffe14d; }
+  #info .dim { color: #6c757d; font-size: 12px; }
+  #info .warn { color: #e0934d; font-size: 12px; }
+  #info .parts { margin-top: 6px; font-size: 12px; line-height: 1.7; max-height: 30vh; overflow: auto; }
+  #info .parts span[title] { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; }
+  #search { width: 100%; margin-top: 10px; background: #101214; color: inherit; border: 1px solid #3a424a;
+            border-radius: 6px; padding: 6px 8px; font: inherit; }
+  a { color: #7fb2ff; text-decoration: none; }
+  #back { display: block; font-size: 12px; margin-bottom: 6px; }
+  a.board { display: block; padding: 6px 0; }
+  a.board span { display: block; color: #8b949e; font-size: 12px; }
+  [hidden] { display: none !important; }
   #status { position: absolute; bottom: 10px; left: 12px; color: #6c757d; font-size: 12px; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="panel">
+  <a id="back" href="./" hidden>‹ All boards</a>
   <h1 id="title">Loading…</h1>
   <div id="layers"></div>
-  <hr>
+  <label id="themerow" hidden>Colours <select id="theme"></select></label>
+  <hr id="sep">
   <button id="flip">Flip board</button>
   <button id="fit">Fit</button>
+  <span id="side">Top side</span>
+  <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
+  <datalist id="netlist"></datalist>
   <div id="info">Click a pad, hole or trace.</div>
 </div>
 <div id="status"></div>
+<div id="tip" hidden></div>
 <script>
 'use strict';
-const COLORS = { top: '#d9463e', bottom: '#3d7fe0' };
-const INNER = ['#d69a2d', '#3fae6a', '#a56bd6', '#35b3b3'];
-const HILITE = '#ffe14d';
+const THEMES = {
+  Classic: { bg: '#101214', top: '#d9463e', bottom: '#3d7fe0', inner: ['#d69a2d', '#3fae6a', '#a56bd6', '#35b3b3'],
+             hi: '#ffe14d', silk: '#eceff1', outline: '#7a848e' },
+  Green:   { bg: '#0a1a11', top: '#63d68f', bottom: '#1d7f52', inner: ['#b9cc4e', '#2fa59b', '#8fd1b0', '#5f8f3a'],
+             hi: '#ffd43b', silk: '#f4f7f2', outline: '#5f8a70' },
+  Grey:    { bg: '#15171a', top: '#d0d4d9', bottom: '#6b737c', inner: ['#a0a7ae', '#878d94', '#b9bec4', '#7b8289'],
+             hi: '#ff9f1a', silk: '#fff3c4', outline: '#8a9199' },
+  Blue:    { bg: '#081425', top: '#6fb1ff', bottom: '#2757a8', inner: ['#58d0e0', '#8f9cf5', '#3f8fb5', '#b0c4ff'],
+             hi: '#ffe14d', silk: '#ffffff', outline: '#5c7396' },
+  Light:   { bg: '#f3f2ee', top: '#c0392b', bottom: '#2b6cb0', inner: ['#b7791f', '#2f855a', '#805ad5', '#0f8f8f'],
+             hi: '#e6007a', silk: '#2a2f36', outline: '#555d66' },
+};
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem('locator2.' + k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('locator2.' + k, JSON.stringify(v)); } catch {} },
+};
+let themeName = store.get('theme', 'Classic'); if (!THEMES[themeName]) themeName = 'Classic';
+const urlTheme = new URLSearchParams(location.search).get('theme');     // ?theme=Green in a link
+if (THEMES[urlTheme]) themeName = urlTheme;
+let theme = THEMES[themeName];
+let custom = store.get('colors', {});          // per-layer colours the user picked, by layer name
+function themeColor(L) {
+  return custom[L.name] || theme[L.name] || theme.inner[L.innerIdx % theme.inner.length];
+}
+function applyTheme() {
+  theme = THEMES[themeName];
+  document.body.style.background = theme.bg;
+  for (const L of layers) { L.color = themeColor(L); if (L.swatch) L.swatch.value = L.color; }
+  dirty = true;
+}
 
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const info = document.getElementById('info'), statusEl = document.getElementById('status');
 let board = null, layers = [], holesPath = null, outlinePath = null;
 let view = { s: 1, tx: 0, ty: 0, flip: false };
-let sel = 0, selPaths = [], selHoles = null, dirty = true;
+let sel = null, selPaths = [], selPlanes = [], selHoles = null, dirty = true;
+let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -74,7 +132,7 @@ function draw() {
   if (!dirty || !board) return;
   dirty = false;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#101214';
+  ctx.fillStyle = theme.bg;
   ctx.fillRect(0, 0, cv.width, cv.height);
   applyView();
   // far side first so the near side ends up on top
@@ -85,40 +143,89 @@ function draw() {
     ctx.fillStyle = L.color;
     ctx.fill(L.path, 'evenodd');
   }
+  const side = silkOn && silk && silk[view.flip ? 'bottom' : 'top'];
+  if (side) {                   // the silkscreen of the side being looked at
+    ctx.globalAlpha = sel ? 0.3 : 0.9;
+    ctx.fillStyle = ctx.strokeStyle = theme.silk;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    for (const [w, path] of side.strokes) { ctx.lineWidth = w; ctx.stroke(path); }
+    ctx.fill(side.fill);
+  }
   if (sel) {
+    ctx.fillStyle = theme.hi;
+    ctx.globalAlpha = 0.16;     // big planes and pours: a tint only, so the board stays readable
+    for (const L of order) if (L.on && selPlanes[L.i]) ctx.fill(selPlanes[L.i], 'evenodd');
     ctx.globalAlpha = 1;
-    ctx.fillStyle = HILITE;
     for (const L of order) if (L.on && selPaths[L.i]) ctx.fill(selPaths[L.i], 'evenodd');
   }
   ctx.globalAlpha = 1;
-  ctx.fillStyle = '#101214';
+  ctx.fillStyle = theme.bg;
   ctx.fill(holesPath);
   if (sel && selHoles) {
-    ctx.strokeStyle = HILITE; ctx.lineWidth = 1.5 / view.s;
+    ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
     ctx.stroke(selHoles);
   }
-  ctx.strokeStyle = '#7a848e'; ctx.lineWidth = 1.2 / view.s;
+  ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
 }
 function loop() { draw(); requestAnimationFrame(loop); }
 
-function selectNet(n) {
-  sel = n; selPaths = []; selHoles = null;
-  if (!n) { info.textContent = 'Click a pad, hole or trace.'; dirty = true; return; }
+// sel is a Set of net ids, or null
+function selectNets(ids, label) {
+  ids = ids.filter(n => n > 0);
+  selPaths = []; selPlanes = []; selHoles = null;
+  // keep the search box in step with what is selected
+  if (ids.length || !label)      // a failed search keeps what was typed
+    document.getElementById('search').value =
+      ids.length === 1 ? (board.names[ids[0]] || '') : (ids.length ? label || '' : '');
+  if (!ids.length) {
+    sel = null; info.textContent = label || 'Click a pad, hole or trace.';
+    history.replaceState(null, '', location.pathname + location.search); dirty = true; return;
+  }
+  sel = new Set(ids);
   const per = [];
   for (const L of layers) {
-    const p = new Path2D(); let k = 0;
-    for (const isl of L.islands) if (isl.n === n) { p.addPath(isl.path); k++; }
-    selPaths[L.i] = k ? p : null;
-    if (k) per.push(L.name);
+    const p = new Path2D(), big = new Path2D(); let k = 0, kb = 0;
+    for (const isl of L.islands) if (sel.has(isl.n)) {
+      if (isl.plane) { big.addPath(isl.path); kb++; } else { p.addPath(isl.path); k++; }
+    }
+    selPaths[L.i] = k ? p : null; selPlanes[L.i] = kb ? big : null;
+    if (k || kb) per.push(L.name);
   }
   selHoles = new Path2D(); let nh = 0;
-  for (const [x, y, d, hn] of board.holes) if (hn === n) {
+  for (const [x, y, d, hn] of board.holes) if (sel.has(hn)) {
     selHoles.moveTo(x + d / 2, y); selHoles.arc(x, y, d / 2, 0, 7); nh++;
   }
-  info.innerHTML = `Net <b>#${n}</b><br>${nh} holes · layers: ${per.join(', ')}`;
-  history.replaceState(null, '', '#net=' + n);
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let html;
+  if (ids.length === 1) {
+    const n = ids[0], name = board.names[n], alts = board.alts[n];
+    html = name ? `<b>${esc(name)}</b> <span class="dim">net #${n}</span>` : `Net <b>#${n}</b> <span class="dim">unnamed</span>`;
+    if (alts) html += `<br><span class="warn">also labelled: ${alts.map(esc).join(', ')}</span>`;
+  } else {
+    html = `<b>${esc(label)}</b> <span class="dim">${ids.length} separate nets</span>`;
+  }
+  html += `<br>${nh} holes · ${per.join(', ')}`;
+  const parts = [...new Set(ids.flatMap(n => board.parts[n] || []))];
+  if (parts.length) {
+    const shown = parts.slice(0, 60).map(c => {
+      const v = board.components[c] && board.components[c].value;
+      return `<span title="${esc(v || '')}">${esc(c)}</span>`;
+    });
+    html += `<div class="parts">${shown.join(' ')}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
+  }
+  info.innerHTML = html;
+  history.replaceState(null, '', '#net=' + ids.join(','));
   dirty = true;
+}
+function selectNet(n) { selectNets([n]); }
+function searchName(text) {
+  const q = text.trim().toLowerCase();
+  if (!q) return selectNets([]);
+  const ids = Object.keys(board.names).filter(n => board.names[n].toLowerCase() === q).map(Number);
+  if (ids.length) return selectNets(ids, text.trim());
+  if (/^#?\d+$/.test(q)) return selectNets([+q.replace('#', '')]);
+  selectNets([], `No net is named “${text.trim()}”.`);
 }
 
 function pick(px, py) {
@@ -163,31 +270,93 @@ cv.addEventListener('pointermove', e => {
     pinch = d;
   }
 });
+// ---- hover bubble: the net under the mouse ----
+const tip = document.getElementById('tip'); let hoverAt = null, hoverQueued = false;
+function hideTip() { tip.hidden = true; hoverAt = null; }
+function showTip() {
+  hoverQueued = false;
+  if (!hoverAt || !board || ptrs.size) return hideTip();
+  const [px, py] = hoverAt, n = pick(px, py);
+  if (!n) { tip.hidden = true; return; }
+  const name = board.names[n];
+  tip.textContent = name || `net #${n}`;
+  tip.classList.toggle('unnamed', !name);
+  tip.hidden = false;
+  const w = tip.offsetWidth, x = px + 14 + w > cv.clientWidth ? px - 14 - w : px + 14;
+  tip.style.left = x + 'px'; tip.style.top = Math.max(4, py - 30) + 'px';
+}
+cv.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse' || ptrs.size) return hideTip();
+  hoverAt = [e.clientX, e.clientY];
+  if (!hoverQueued) { hoverQueued = true; requestAnimationFrame(showTip); }
+});
+cv.addEventListener('pointerleave', hideTip);
+cv.addEventListener('pointerdown', hideTip);
+
 function up(e) {
   if (!ptrs.delete(e.pointerId)) return;
   if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') selectNet(pick(e.clientX, e.clientY));
 }
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+cv.addEventListener('wheel', e => { e.preventDefault(); tip.hidden = true; zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
 window.addEventListener('resize', resize);
-window.addEventListener('keydown', e => { if (e.key === 'Escape') selectNet(0); });
+window.addEventListener('keydown', e => { if (e.key === 'Escape') selectNets([]); });
 document.getElementById('fit').onclick = fit;
 document.getElementById('flip').onclick = () => {
   const [cx, cy] = toBoard(cv.clientWidth / 2, cv.clientHeight / 2);
   view.flip = !view.flip;
   view.tx = cv.clientWidth / 2 - (view.flip ? -1 : 1) * view.s * cx; dirty = true;
+  showSide();
 };
+function showSide() {
+  const el = document.getElementById('side');
+  el.textContent = view.flip ? 'Bottom side' : 'Top side';
+  el.classList.toggle('bottom', view.flip);
+}
+
+function showList(list, missing) {
+  document.getElementById('title').textContent = missing ? 'Board not found' : 'Boards';
+  const box = document.getElementById('layers');
+  if (!list.length) box.textContent = 'No boards have been published yet.';
+  for (const b of list) {
+    const a = document.createElement('a');
+    a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
+    const s = document.createElement('span');
+    s.textContent = `${b.layers.length} layers · ${b.width} × ${b.height} mm`;
+    a.appendChild(s); box.appendChild(a);
+  }
+  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'themerow']) document.getElementById(id).hidden = true;
+}
 
 async function load() {
   const t0 = performance.now();
   const q = new URLSearchParams(location.search);
-  board = await (await fetch(q.get('board') || 'board.json')).json();
+  let slug = q.get('board');
+  const list = await (await fetch('api/boards')).json();
+  if (!slug && list.length === 1) slug = list[0].slug;
+  const meta = list.find(b => b.slug === slug);
+  if (!meta) { showList(list, slug); return; }
+  board = await (await fetch(`api/boards/${encodeURIComponent(slug)}/geometry`)).json();
+  board.name = meta.title;
+  if (board.silk && board.silk.length) {
+    fetch(`api/boards/${encodeURIComponent(slug)}/silk`).then(r => r.json()).then(data => {
+      silk = {};
+      for (const [name, l] of Object.entries(data))
+        silk[name] = { strokes: l.strokes.map(([w, d]) => [w, new Path2D(d)]), fill: new Path2D(l.fills) };
+      dirty = true;
+    }).catch(() => {});
+  }
+  if (list.length > 1) document.getElementById('back').hidden = false;
   let inner = 0;
+  const bigArea = 0.2 * (board.bbox[2] - board.bbox[0]) * (board.bbox[3] - board.bbox[1]);
   layers = board.layers.map((l, i) => {
-    const color = COLORS[l.name] || INNER[inner++ % INNER.length];
+    const innerIdx = (l.name === 'top' || l.name === 'bottom') ? 0 : inner++;
     const path = new Path2D();
-    for (const isl of l.islands) { isl.path = new Path2D(isl.d); delete isl.d; path.addPath(isl.path); }
-    return { i, name: l.name, color, path, islands: l.islands, on: true };
+    for (const isl of l.islands) {
+      isl.path = new Path2D(isl.d); delete isl.d; path.addPath(isl.path);
+      isl.plane = (isl.b[2] - isl.b[0]) * (isl.b[3] - isl.b[1]) > bigArea;   // plane or large pour
+    }
+    return { i, name: l.name, innerIdx, color: '', path, islands: l.islands, on: true };
   });
   holesPath = new Path2D();
   for (const [x, y, d] of board.holes) { holesPath.moveTo(x + d / 2, y); holesPath.arc(x, y, d / 2, 0, 7); }
@@ -198,12 +367,43 @@ async function load() {
   const box = document.getElementById('layers');
   for (const L of layers) {
     const lab = document.createElement('label');
-    lab.innerHTML = `<input type="checkbox" checked><span class="sw" style="background:${L.color}"></span>${L.name}`;
+    lab.innerHTML = `<input type="checkbox" checked><input type="color" class="sw" title="Change colour"><span>${L.name}</span>`;
     lab.firstChild.onchange = e => { L.on = e.target.checked; dirty = true; };
+    L.swatch = lab.children[1];
+    L.swatch.oninput = e => { custom[L.name] = e.target.value; store.set('colors', custom); applyTheme(); };
+    L.swatch.onclick = e => e.stopPropagation();
     box.appendChild(lab);
   }
+  if (board.silk && board.silk.length) {
+    const lab = document.createElement('label');
+    lab.innerHTML = `<input type="checkbox"><span class="sw silk"></span><span>silkscreen</span>`;
+    lab.firstChild.checked = silkOn;
+    lab.firstChild.onchange = e => { silkOn = e.target.checked; store.set('silk', silkOn); dirty = true; };
+    box.appendChild(lab);
+  }
+  const pickTheme = document.getElementById('theme');
+  for (const name of Object.keys(THEMES)) pickTheme.add(new Option(name, name, false, name === themeName));
+  pickTheme.onchange = () => {
+    themeName = pickTheme.value; custom = {};           // a new theme clears hand-picked colours
+    store.set('theme', themeName); store.set('colors', custom); applyTheme();
+  };
+  document.getElementById('themerow').hidden = false;
+  applyTheme();
+  board.names = board.names || {}; board.alts = board.alts || {};
+  board.parts = board.parts || {}; board.components = board.components || {};
+  const uniq = [...new Set(Object.values(board.names))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (uniq.length) {
+    const dl = document.getElementById('netlist');
+    for (const n of uniq) { const o = document.createElement('option'); o.value = n; dl.appendChild(o); }
+    const box = document.getElementById('search');
+    box.hidden = false;
+    box.addEventListener('change', () => searchName(box.value));
+    box.addEventListener('keydown', e => { if (e.key === 'Enter') searchName(box.value); e.stopPropagation(); });
+  }
   resize(); fit();
-  const m = /net=(\d+)/.exec(location.hash); if (m) selectNet(+m[1]);
+  if (q.get('side') === 'bottom') document.getElementById('flip').click();    // ?side=bottom in a link
+  const m = /net=([\d,]+)/.exec(location.hash); if (m) selectNets(m[1].split(',').map(Number));
+  const nm = /name=([^&]+)/.exec(location.hash); if (nm) searchName(decodeURIComponent(nm[1]));
   const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
   if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
   statusEl.textContent = `${board.nets} nets · ${board.holes.length} holes · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;

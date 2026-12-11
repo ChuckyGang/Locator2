@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Extract copper islands and nets from a Gerber + Excellon set.
+
+Usage: python -m locator2.extract <gerber-dir> <out.json[.gz]>
+
+No netlist is needed: copper that touches on a layer is one island, and
+every drilled hole joins the islands it passes through on all layers.
+"""
+import collections
+import gzip
+import json
+import math
+import re
+import struct
+import sys
+import time
+import warnings
+from pathlib import Path
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.affinity import rotate
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
+
+from gerbonara import ExcellonFile, GerberFile
+from gerbonara import graphic_primitives as gp
+from gerbonara.utils import approximate_arc
+
+from . import lay6
+
+warnings.filterwarnings("ignore", category=SyntaxWarning)
+
+ARC_ERR = 0.01      # mm, max deviation when flattening arcs
+QUAD_SEGS = 8       # segments per quarter circle for round shapes
+DRILL_EXT = (".drl", ".xln", ".exc", ".drd")
+LAYER_PATTERNS = [      # (regex on lower-case file name, layer name or None for inner + group 1)
+    (r"copper[_-]?top|f[_.]cu|\.gtl$|\.cmp$|top[_-]?copper|top[_-]?layer", "top"),
+    (r"copper[_-]?bottom|b[_.]cu|\.gbl$|\.sol$|bottom[_-]?copper|bottom[_-]?layer", "bottom"),
+    (r"copper[_-]?inner[_-]?(\d+)|in(?:ner)?[_-]?(\d+)[_.]cu|\.g(\d+)$|\.gp?(\d+)$|inner[_-]?(?:layer)?[_-]?(\d+)", None),
+]
+
+
+def classify(filename):
+    """Return 'top', 'bottom', 'innerN' or None for a file name."""
+    n = filename.lower()
+    if n.endswith(DRILL_EXT) or silk_side(n) or re.search(r"mask|paste|outline|silk", n):
+        return None
+    for pat, name in LAYER_PATTERNS:
+        m = re.search(pat, n)
+        if m:
+            return name or "inner" + next(g for g in m.groups() if g)
+    return None
+
+
+def prim_to_geom(p):
+    """Convert one gerbonara primitive (mm) to a shapely geometry."""
+    if isinstance(p, gp.Circle):
+        return Point(p.x, p.y).buffer(p.r, quad_segs=QUAD_SEGS) if p.r > 0 else None
+    if isinstance(p, gp.Rectangle):
+        g = box(p.x - p.w / 2, p.y - p.h / 2, p.x + p.w / 2, p.y + p.h / 2)
+        if p.rotation:
+            g = rotate(g, p.rotation, origin=(p.x, p.y), use_radians=True)
+        return g
+    if isinstance(p, gp.Line):
+        if p.width <= 0:
+            return None
+        if p.x1 == p.x2 and p.y1 == p.y2:
+            return Point(p.x1, p.y1).buffer(p.width / 2, quad_segs=QUAD_SEGS)
+        return LineString([(p.x1, p.y1), (p.x2, p.y2)]).buffer(p.width / 2, quad_segs=QUAD_SEGS)
+    if isinstance(p, gp.Arc):
+        p = p.to_arc_poly()
+    if isinstance(p, gp.ArcPoly):
+        if p.arc_centers and any(p.arc_centers):
+            p = p.approximate_arcs(max_error=ARC_ERR)
+        if len(p.outline) < 3:
+            return None
+        g = Polygon(p.outline)
+        if not g.is_valid:
+            g = g.buffer(0)
+        return g if not g.is_empty else None
+    raise TypeError(f"unhandled primitive {type(p).__name__}")
+
+
+def layer_copper(path):
+    """Return the final copper of a layer as a list of island polygons.
+
+    Gerber polarity is order dependent (dark adds, clear removes), so
+    consecutive objects of the same polarity are merged as a run and the
+    runs are applied in file order.
+    """
+    gf = GerberFile.open(path)
+    copper = None
+    run, run_dark = [], True
+
+    def flush():
+        nonlocal copper, run
+        if not run:
+            return
+        merged = unary_union(run)
+        run = []
+        if run_dark:
+            copper = merged if copper is None else copper.union(merged)
+        elif copper is not None:
+            copper = copper.difference(merged)
+
+    for obj in gf.objects:
+        for p in obj.to_primitives("mm"):
+            g = prim_to_geom(p)
+            if g is None:
+                continue
+            if p.polarity_dark != run_dark:
+                flush()
+                run_dark = p.polarity_dark
+            run.append(g)
+    flush()
+    if copper is None or copper.is_empty:
+        return []
+    polys = [g for g in shapely.get_parts(copper) if g.geom_type == "Polygon" and g.area > 1e-6]
+    return polys
+
+
+def ring_path(coords):
+    pts = [f"{x:.3f} {-y:.3f}" for x, y in coords[:-1]]
+    return "M" + "L".join(pts) + "Z"
+
+
+def poly_path(poly):
+    return ring_path(poly.exterior.coords) + "".join(ring_path(r.coords) for r in poly.interiors)
+
+
+class DSU:
+    def __init__(self, n):
+        self.p = list(range(n))
+
+    def find(self, a):
+        while self.p[a] != a:
+            self.p[a] = self.p[self.p[a]]
+            a = self.p[a]
+        return a
+
+    def union(self, a, b):
+        a, b = self.find(a), self.find(b)
+        if a != b:
+            self.p[b] = a
+
+
+def align_offset(pads, holes, tol=0.05):
+    """Find the (dx, dy) that puts the layout's through-hole pads onto the drill holes.
+
+    Returns (dx, dy, fraction of pads that then sit on a hole). A sample of
+    pads votes for every pad-to-hole offset; the true shift wins by a wide margin.
+    """
+    if not pads or not holes:
+        return 0.0, 0.0, 1.0
+    P, H = np.array(pads), np.array(holes)
+    sample = P[np.linspace(0, len(P) - 1, min(len(P), 150)).astype(int)]
+    diffs = (H[None, :, :] - sample[:, None, :]).reshape(-1, 2)
+    keys, counts = np.unique(np.round(diffs / tol).astype(np.int64), axis=0, return_counts=True)
+    best = keys[counts.argmax()] * tol
+    near = np.abs(diffs - best).max(axis=1) <= tol * 1.5
+    dx, dy = np.median(diffs[near], axis=0)
+    tree = STRtree([Point(x, y) for x, y in H])
+    moved = [Point(x + dx, y + dy) for x, y in P]
+    _, dist = tree.query_nearest(moved, return_distance=True, all_matches=False)
+    return float(dx), float(dy), float((np.asarray(dist) <= tol * 2).mean())
+
+
+SILK_PATTERNS = [
+    (r"silk(?:screen)?[_-]?top|f[_.]silk|\.gto$|top[_-]?silk|\.plc$", "top"),
+    (r"silk(?:screen)?[_-]?bot|b[_.]silk|\.gbo$|bottom[_-]?silk|\.pls$", "bottom"),
+]
+
+
+def silk_side(filename):
+    n = filename.lower()
+    return next((side for pat, side in SILK_PATTERNS if re.search(pat, n)), None)
+
+
+def silk_layer(path):
+    """Silkscreen as drawing instructions, not merged copper: stroked lines grouped by pen width, plus filled shapes."""
+    def pt(x, y):
+        return f"{x:.2f} {-y:.2f}"
+
+    strokes, fills, last = {}, [], {}
+    for obj in GerberFile.open(path).objects:
+        for p in obj.to_primitives("mm"):
+            if not p.polarity_dark:
+                continue
+            if isinstance(p, gp.Arc):
+                w = round(p.width, 3)
+                pts = approximate_arc(p.cx, p.cy, p.x1, p.y1, p.x2, p.y2, p.clockwise, max_error=ARC_ERR)
+                strokes.setdefault(w, []).append("M" + "L".join(pt(x, y) for x, y in pts))
+                last.pop(w, None)
+            elif isinstance(p, gp.Line):
+                w = round(p.width, 3)
+                a, b = pt(p.x1, p.y1), pt(p.x2, p.y2)
+                if last.get(w) == a:                    # continues the previous stroke
+                    strokes[w].append("L" + b)
+                else:
+                    strokes.setdefault(w, []).append("M" + a + "L" + b)
+                last[w] = b
+            elif isinstance(p, gp.Circle):
+                if p.r > 0:
+                    x, y, r = p.x, -p.y, p.r
+                    fills.append(f"M{x - r:.2f} {y:.2f}a{r:.2f} {r:.2f} 0 1 0 {2 * r:.2f} 0a{r:.2f} {r:.2f} 0 1 0 {-2 * r:.2f} 0Z")
+            else:
+                g = prim_to_geom(p)
+                if g is None:
+                    continue
+                for poly in shapely.get_parts(g.simplify(0.01)):
+                    if poly.geom_type == "Polygon" and not poly.is_empty:
+                        fills.append("".join("M" + "L".join(pt(x, y) for x, y in ring.coords[:-1]) + "Z"
+                                             for ring in [poly.exterior, *poly.interiors]))
+    return {"strokes": [[w, "".join(d)] for w, d in sorted(strokes.items()) if w > 0], "fills": "".join(fills)}
+
+
+def natural_key(text):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", text)]
+
+
+def layer_sort_key(name):
+    n = name.lower()
+    if n == "top":
+        return (0, 0)
+    if n == "bottom":
+        return (2, 0)
+    return (1, int(re.sub(r"\D", "", n) or 0))
+
+
+def main(src, out, silk_out=None):
+    src = Path(src)
+    t0 = time.time()
+
+    layers = []
+    for f in sorted(src.iterdir()):
+        name = classify(f.name) if f.is_file() else None
+        if name:
+            layers.append((name, f))
+    layers.sort(key=lambda x: layer_sort_key(x[0]))
+    if not layers:
+        sys.exit("no copper layers found")
+
+    islands = []        # (layer index, polygon)
+    per_layer = []
+    for li, (name, f) in enumerate(layers):
+        t = time.time()
+        polys = layer_copper(f)
+        per_layer.append(polys)
+        islands += [(li, p) for p in polys]
+        print(f"  {name:8s} {len(polys):6d} islands  {time.time() - t:5.1f}s", file=sys.stderr)
+
+    offset = [0]
+    for polys in per_layer:
+        offset.append(offset[-1] + len(polys))
+    dsu = DSU(len(islands))
+
+    # Drill holes join every island they touch, on all layers.
+    holes = []
+    for f in sorted(src.iterdir()):
+        if f.suffix.lower() not in DRILL_EXT:
+            continue
+        ex = ExcellonFile.open(f)
+        for o in ex.objects:
+            if not hasattr(o, "x"):
+                continue        # routed slots: not handled yet
+            diameter = o.aperture.unit.convert_to("mm", o.aperture.diameter)   # converted() leaves the tool size alone
+            o = o.converted("mm")
+            holes.append((o.x, o.y, diameter))
+    trees = [STRtree(polys) if polys else None for polys in per_layer]
+    for polys in per_layer:
+        for p in polys:
+            shapely.prepare(p)      # big plane polygons: makes the hole tests fast
+    hole_island = []
+    for x, y, d in holes:
+        circle = Point(x, y).buffer(d / 2, quad_segs=4)
+        first = None
+        for li, tree in enumerate(trees):
+            if tree is None:
+                continue
+            for idx in tree.query(circle):
+                if not per_layer[li][int(idx)].intersects(circle):
+                    continue
+                gi = offset[li] + int(idx)
+                if first is None:
+                    first = gi
+                else:
+                    dsu.union(first, gi)
+        hole_island.append(first)
+
+    # Number nets: largest copper area first is not meaningful, keep file order.
+    net_id = {}
+    def net_of(gi):
+        r = dsu.find(gi)
+        if r not in net_id:
+            net_id[r] = len(net_id) + 1
+        return net_id[r]
+
+    out_layers = []
+    for li, (name, f) in enumerate(layers):
+        out_layers.append({
+            "name": name,
+            "islands": [{"n": net_of(offset[li] + i),
+                         "b": [round(p.bounds[0], 3), round(-p.bounds[3], 3),
+                               round(p.bounds[2], 3), round(-p.bounds[1], 3)],
+                         "d": poly_path(p)}
+                        for i, p in enumerate(per_layer[li])],
+        })
+    out_holes = [[round(x, 3), round(-y, 3), round(d, 3), net_of(gi) if gi is not None else 0]
+                 for (x, y, d), gi in zip(holes, hole_island)]
+
+    # Optional Sprint Layout file: pad labels become net names, pads tie components to nets.
+    names, alts, parts, components, lay6_note = {}, {}, {}, {}, None
+    layer_index = {name: li for li, (name, _) in enumerate(layers)}
+    for f in sorted(src.iterdir()):
+        if f.suffix.lower() != ".lay6":
+            continue
+        try:
+            lay = lay6.read(f)
+        except (lay6.Lay6Error, struct.error) as e:
+            lay6_note = f"could not read {f.name}: {e}"
+            break
+        # The Gerber export may use another origin than the layout file, so the
+        # through-hole pads are matched against the drill holes to find the shift.
+        dx, dy, matched = align_offset([(p["x"], p["y"]) for p in lay["pads"] if p["tht"]],
+                                       [(x, y) for x, y, _ in holes])
+        if matched < 0.8:
+            lay6_note = (f"{f.name} does not line up with the drill file "
+                         f"(only {matched:.0%} of its pads sit on a hole), so it was not used")
+            break
+        for pad in lay["pads"]:
+            pad["x"] += dx
+            pad["y"] += dy
+        votes, members = {}, {}
+        for pad in lay["pads"]:
+            li = layer_index.get(pad["layer"])
+            if li is None or trees[li] is None:
+                continue
+            pt = Point(pad["x"], pad["y"])
+            hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
+            if hit is None:
+                continue
+            n = net_of(offset[li] + hit)
+            if pad["label"]:
+                votes.setdefault(n, collections.Counter())[pad["label"]] += 1
+            comp = lay["components"].get(pad["comp"])
+            if comp and comp["name"]:
+                members.setdefault(n, set()).add(comp["name"])
+        for n, c in votes.items():
+            ranked = [k for k, _ in c.most_common()]
+            names[n] = ranked[0]
+            if len(ranked) > 1:
+                alts[n] = ranked[1:]
+        parts = {n: sorted(v, key=natural_key) for n, v in members.items()}
+        components = {c["name"]: {"value": c["value"], "package": c["package"], "side": c["side"]}
+                      for c in lay["components"].values() if c["name"]}
+        break
+
+    allb = shapely.total_bounds(shapely.GeometryCollection([p for _, p in islands]))
+    bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]
+
+    outline = []
+    for f in src.iterdir():
+        if "outline" in f.name.lower():
+            for obj in GerberFile.open(f).objects:
+                for p in obj.to_primitives("mm"):
+                    if isinstance(p, gp.Line):
+                        outline.append([round(p.x1, 3), round(-p.y1, 3), round(p.x2, 3), round(-p.y2, 3)])
+
+    silk = {}
+    if silk_out:
+        for f in sorted(src.iterdir()):
+            side = silk_side(f.name) if f.is_file() else None
+            if side and side not in silk:
+                silk[side] = silk_layer(f)
+        if silk:
+            raw = gzip.compress(json.dumps(silk, separators=(",", ":")).encode(), 6)
+            Path(silk_out).write_bytes(raw)
+
+    data = {"unit": "mm", "bbox": bbox, "silk": sorted(silk), "nets": len(net_id),
+            "layers": out_layers, "holes": out_holes, "outline": outline,
+            "names": names, "alts": alts, "parts": parts, "components": components}
+    raw = json.dumps(data, separators=(",", ":")).encode()
+    if str(out).endswith(".gz"):
+        raw = gzip.compress(raw, 6)
+    Path(out).write_bytes(raw)
+    # one summary line on stdout for the caller
+    print(json.dumps({"nets": len(net_id), "layers": [n for n, _ in layers], "holes": len(holes),
+                      "named": len(names), "components": len(components), "note": lay6_note,
+                      "width": round(bbox[2] - bbox[0], 2), "height": round(bbox[3] - bbox[1], 2)}))
+    print(f"  {len(islands)} islands, {len(holes)} holes, {len(net_id)} nets, "
+          f"{time.time() - t0:.1f}s, {Path(out).stat().st_size / 1e6:.1f} MB", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:4])

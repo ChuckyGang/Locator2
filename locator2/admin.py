@@ -1,0 +1,103 @@
+"""Admin site: upload and manage boards. Runs on its own port, never behind the public proxy."""
+import json
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import RedirectResponse
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import store
+
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+
+app = FastAPI(title="Locator2 admin", docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(SessionMiddleware, secret_key=store.session_secret(), session_cookie="locator2_admin",
+                   same_site="strict", max_age=12 * 3600)
+store.recover_interrupted()
+
+
+def logged_in(request):
+    return request.session.get("admin") is True
+
+
+def redirect(url):
+    return RedirectResponse(url, status_code=303)
+
+
+@app.get("/login")
+def login_form(request: Request):
+    return templates.TemplateResponse(request, "login.html",
+                                      {"error": None, "no_password": store.get_setting("admin_password") is None})
+
+
+@app.post("/login")
+def login(request: Request, password: str = Form(...)):
+    if store.check_password(password):
+        request.session["admin"] = True
+        return redirect("/")
+    time.sleep(1.5)     # slow down guessing
+    no_password = store.get_setting("admin_password") is None
+    return templates.TemplateResponse(request, "login.html", {
+        "error": None if no_password else "Wrong password.", "no_password": no_password}, status_code=401)
+
+
+@app.post("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return redirect("/login")
+
+
+@app.get("/")
+def index(request: Request, msg: str = ""):
+    if not logged_in(request):
+        return redirect("/login")
+    boards = store.list_boards()
+    for b in boards:
+        b["layer_list"] = ", ".join(json.loads(b["layers"] or "[]"))
+    return templates.TemplateResponse(request, "boards.html", {
+        "boards": boards, "msg": msg, "busy": any(b["status"] == "processing" for b in boards)})
+
+
+@app.post("/boards")
+def upload(request: Request, title: str = Form(...), archive: UploadFile = File(...),
+           lay6: UploadFile | None = File(None)):
+    if not logged_in(request):
+        return redirect("/login")
+    title = title.strip()[:120]
+    if not title:
+        return redirect("/?msg=Give the board a title.")
+    try:
+        store.create_board(title, archive.file, lay6.file if lay6 and lay6.filename else None)
+    except Exception as e:
+        return redirect(f"/?msg=Upload failed: {e}")
+    return redirect("/")
+
+
+@app.post("/boards/{slug}/lay6")
+def add_lay6(request: Request, slug: str, lay6: UploadFile = File(...)):
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if b and b["status"] != "processing" and lay6.filename:
+        store.save_lay6(slug, lay6.file)
+        store.start_processing(slug)
+    return redirect("/")
+
+
+@app.post("/boards/{slug}/{action}")
+def board_action(request: Request, slug: str, action: str, title: str = Form("")):
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if b:
+        if action == "delete":
+            store.delete_board(slug)
+        elif action == "reprocess" and b["status"] != "processing":
+            store.start_processing(slug)
+        elif action == "toggle":
+            store.update_board(slug, public=not b["public"])
+        elif action == "rename" and title.strip():
+            store.update_board(slug, title=title.strip()[:120])
+    return redirect("/")

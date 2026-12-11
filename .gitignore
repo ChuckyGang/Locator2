@@ -2,3 +2,4 @@
 __pycache__/
 data/
 web/board.json
+var/

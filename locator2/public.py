@@ -1,0 +1,60 @@
+"""Public, read-only site: board list, board geometry and the viewer page."""
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import store
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+
+app = FastAPI(title="Locator2", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def revalidate(request, call_next):
+    # Browsers may keep copies but must check they are current, so a
+    # reprocessed board or an updated viewer shows up straight away.
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
+def summary(b):
+    return {"slug": b["slug"], "title": b["title"], "nets": b["nets"], "holes": b["holes"],
+            "layers": json.loads(b["layers"] or "[]"), "width": b["width"], "height": b["height"]}
+
+
+@app.get("/api/boards")
+def boards():
+    return [summary(b) for b in store.list_boards(public_only=True)]
+
+
+@app.get("/api/boards/{slug}")
+def board(slug: str):
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b or not b["public"] or b["status"] != "ready":
+        raise HTTPException(404, "no such board")
+    return summary(b)
+
+
+@app.get("/api/boards/{slug}/geometry")
+def geometry(slug: str):
+    board(slug)
+    return FileResponse(store.geometry_path(slug), media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+
+
+@app.get("/api/boards/{slug}/silk")
+def silk(slug: str):
+    board(slug)
+    path = store.silk_path(slug)
+    if not path.exists():
+        raise HTTPException(404, "this board has no silkscreen")
+    return FileResponse(path, media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+
+
+app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
