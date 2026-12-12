@@ -76,6 +76,18 @@
   a.board { display: block; padding: 6px 0; }
   a.board span { display: block; color: #8b949e; font-size: 12px; }
   [hidden] { display: none !important; }
+  #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; }
+  #loading > div { background: rgba(23,26,30,.92); border: 1px solid #3a424a; border-radius: 10px;
+    padding: 18px 24px; min-width: 260px; text-align: center; color: #c9d1d9; }
+  #loading .spin { width: 28px; height: 28px; margin: 0 auto 12px; border: 3px solid #3a424a;
+    border-top-color: #7fb2ff; border-radius: 50%; animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading .bar { height: 6px; margin-top: 12px; background: #2a3036; border-radius: 3px; overflow: hidden; }
+  #loading .bar > i { display: block; height: 100%; width: 0; background: #7fb2ff; transition: width .15s; }
+  #loading .sub { margin-top: 6px; font-size: 12px; color: #8b949e; min-height: 1.2em; }
+  #loading.err .spin { display: none; }
+  #loading.err > div { border-color: #a04040; color: #ff8f8f; }
   #status { position: absolute; bottom: 10px; left: 12px; color: #6c757d; font-size: 12px; }
 </style>
 </head>
@@ -102,6 +114,8 @@
   </details>
 </div>
 <div id="status"></div>
+<div id="loading"><div><div class="spin"></div><div id="ltext">Loading…</div>
+  <div class="bar" id="lbar" hidden><i></i></div><div class="sub" id="lsub"></div></div></div>
 <div id="tip" hidden></div>
 <script>
 'use strict';
@@ -624,15 +638,56 @@ function showList(list, missing) {
   for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'csearch', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
 }
 
+const loadingEl = document.getElementById('loading');
+function loading(text, sub = '', frac = null) {
+  loadingEl.hidden = false;
+  document.getElementById('ltext').textContent = text;
+  document.getElementById('lsub').textContent = sub;
+  const bar = document.getElementById('lbar');
+  bar.hidden = frac === null;
+  if (frac !== null) bar.firstChild.style.width = `${Math.min(100, frac * 100).toFixed(1)}%`;
+}
+const paint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r)));   // let the message show
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
+
+// fetch JSON and report progress; the server sends the unpacked size in X-Raw-Length
+async function fetchJSON(url, text) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  const total = +r.headers.get('X-Raw-Length') || 0;
+  if (!r.body || !r.body.getReader) return r.json();
+  const reader = r.body.getReader(), parts = [];
+  let got = 0, last = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    if (performance.now() - last > 100) {
+      last = performance.now();
+      if (total) loading(text, `${mb(got)} of ${mb(total)} MB`, got / total);
+      else loading(text, `${mb(got)} MB`);
+    }
+  }
+  loading(text, total ? `${mb(total)} MB` : '', total ? 1 : null);
+  const all = new Uint8Array(got);
+  let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  return JSON.parse(new TextDecoder().decode(all));
+}
+
 async function load() {
   const t0 = performance.now();
   const q = new URLSearchParams(location.search);
   let slug = q.get('board');
+  loading('Loading…');
   const list = await (await fetch('api/boards')).json();
   if (!slug && list.length === 1) slug = list[0].slug;
   const meta = list.find(b => b.slug === slug);
-  if (!meta) { showList(list, slug); return; }
-  board = await (await fetch(`api/boards/${encodeURIComponent(slug)}/geometry`)).json();
+  if (!meta) { loadingEl.hidden = true; showList(list, slug); return; }
+  document.getElementById('title').textContent = meta.title;
+  const what = `Downloading ${meta.title}…`;
+  board = await fetchJSON(`api/boards/${encodeURIComponent(slug)}/geometry`, what);
+  loading('Drawing the board…', meta.copper_layers ? `${meta.copper_layers} copper layers` : '');
+  await paint();
   board.name = meta.title; board.copperLayers = meta.copper_layers; board.slug = slug;
   board.renamed = board.renamed || {};
   if (board.silk && board.silk.length) {
@@ -735,9 +790,13 @@ async function load() {
   const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
   if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
   statusEl.textContent = (board.protected ? 'Traces are not published for this board · ' : '') + (board.images ? `${board.components.length} components` : `${board.nets} nets · ${board.holes.length} holes`) + ` · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  loadingEl.hidden = true;
   loop();
 }
-load().catch(e => { document.getElementById('title').textContent = 'Failed to load: ' + e.message; });
+load().catch(e => {
+  document.getElementById('title').textContent = 'Failed to load';
+  loadingEl.classList.add('err'); loading('Could not load the board', e.message);
+});
 </script>
 </body>
 </html>

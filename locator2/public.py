@@ -10,6 +10,20 @@ from . import store
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 
+def gzip_response(path):
+    # The file is served as stored (gzip), so Content-Length is the packed
+    # size; X-Raw-Length gives the unpacked size, read from the gzip trailer,
+    # so the viewer can show how far a download has come.
+    headers = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+    try:
+        with open(path, "rb") as f:
+            f.seek(-4, 2)
+            headers["X-Raw-Length"] = str(int.from_bytes(f.read(4), "little"))
+    except OSError:
+        pass
+    return FileResponse(path, media_type="application/json", headers=headers)
+
+
 app = FastAPI(title="Locator2", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -46,8 +60,7 @@ def board(slug: str):
 @app.get("/api/boards/{slug}/geometry")
 def geometry(slug: str):
     board(slug)
-    return FileResponse(store.geometry_path(slug), media_type="application/json",
-                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return gzip_response(store.geometry_path(slug))
 
 
 @app.get("/api/boards/{slug}/silk")
@@ -56,8 +69,7 @@ def silk(slug: str):
     path = store.silk_path(slug)
     if not path.exists():
         raise HTTPException(404, "this board has no silkscreen")
-    return FileResponse(path, media_type="application/json",
-                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return gzip_response(path)
 
 
 @app.get("/api/boards/{slug}/image/{side}")
