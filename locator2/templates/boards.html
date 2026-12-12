@@ -10,11 +10,11 @@
 <h2>Add a board</h2>
 <form class="card row" method="post" action="/boards" enctype="multipart/form-data">
   <input type="text" name="title" placeholder="Board title" required maxlength="120">
-  <label class="muted">Gerber zip <input type="file" name="archive" accept=".zip" required></label>
+  <label class="muted">Gerber zip, KiCad board or picture zip <input type="file" name="archive" accept=".zip,.kicad_pcb" required></label>
   <label class="muted">Sprint Layout file, optional <input type="file" name="lay6" accept=".lay6"></label>
   <label class="muted"><input type="checkbox" name="protected" value="1"> Protected: publish pads only, no traces</label>
   <button class="primary">Upload</button>
-  <div class="muted">The zip holds the copper Gerber files and the drill file. A .lay6 file adds net names and components.</div>
+  <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file adds net names and components. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
 
 <h2>Boards</h2>
@@ -32,11 +32,22 @@
       <div class="muted">{{ b.slug }}{% if b.copper_layers %} · {{ b.copper_layers }} layers{% endif %}</div>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
-    <td class="muted">{% if b.status == 'ready' %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
+    <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
       {% if b.status != 'processing' %}
       <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
         <input type="file" name="lay6" accept=".lay6" required>
         <button>{{ 'Replace' if b.named else 'Add' }} .lay6</button>
+      </form>
+      {% endif %}
+      {% if b.status == 'ready' %}
+      <div class="row" style="margin-top:6px">
+        <a href="/view?board={{ b.slug }}">Edit names</a>
+        <a href="/boards/{{ b.slug }}/names" title="Download the names given by hand, to import again after a re-upload">Export names</a>
+      </div>
+      <form method="post" action="/boards/{{ b.slug }}/names" enctype="multipart/form-data" class="row" style="margin-top:6px"
+            onsubmit="return confirm('Replace the hand-made names of this board with the ones in the file?')">
+        <input type="file" name="names" accept=".json" required>
+        <button>Import names</button>
       </form>
       {% endif %}</td>
     <td>

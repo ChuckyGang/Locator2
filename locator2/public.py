@@ -60,4 +60,13 @@ def silk(slug: str):
                         headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
 
 
+@app.get("/api/boards/{slug}/image/{side}")
+def image(slug: str, side: str):
+    board(slug)
+    path = store.image_path(slug, side) if side in ("top", "bottom") else None
+    if path is None or not path.exists():
+        raise HTTPException(404, "this board has no such picture")
+    return FileResponse(path, media_type="image/png")
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")

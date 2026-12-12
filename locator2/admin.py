@@ -1,14 +1,15 @@
 """Admin site: upload and manage boards. Runs on its own port, never behind the public proxy."""
 import json
+import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import store
+from . import overrides, store
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -16,6 +17,8 @@ app = FastAPI(title="Locator2 admin", docs_url=None, redoc_url=None, openapi_url
 app.add_middleware(SessionMiddleware, secret_key=store.session_secret(), session_cookie="locator2_admin",
                    same_site="strict", max_age=12 * 3600)
 store.recover_interrupted()
+WEB = Path(__file__).resolve().parent.parent / "web"
+edit_lock = threading.Lock()        # one name edit at a time: each rewrites the board's data file
 
 
 def logged_in(request):
@@ -84,6 +87,106 @@ def add_lay6(request: Request, slug: str, lay6: UploadFile = File(...)):
     if b and b["status"] != "processing" and lay6.filename:
         store.save_lay6(slug, lay6.file)
         store.start_processing(slug)
+    return redirect("/")
+
+
+# ---- hand-made names: the viewer in edit mode, its data, and export / import ----
+
+def ready_board(request, slug):
+    if not logged_in(request):
+        raise HTTPException(401, "not logged in")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b or b["status"] != "ready":
+        raise HTTPException(404, "no such board, or it is still being processed")
+    return b
+
+
+@app.get("/view")
+def view(request: Request):
+    """The public viewer with renaming switched on. It talks to the /api routes below, not to the public site."""
+    if not logged_in(request):
+        return redirect("/login")
+    page = (WEB / "index.html").read_text(encoding="utf-8").replace("<html ", '<html data-admin="1" ', 1)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/boards")
+def api_boards(request: Request):
+    if not logged_in(request):
+        raise HTTPException(401, "not logged in")
+    return [{"slug": b["slug"], "title": b["title"], "width": b["width"], "height": b["height"],
+             "copper_layers": b["copper_layers"] or 0} for b in store.list_boards() if b["status"] == "ready"]
+
+
+@app.get("/api/boards/{slug}/{what}")
+def api_board_file(request: Request, slug: str, what: str):
+    ready_board(request, slug)
+    path = {"geometry": store.geometry_path(slug), "silk": store.silk_path(slug)}.get(what)
+    if path is None or not path.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
+
+
+@app.get("/api/boards/{slug}/image/{side}")
+def api_board_image(request: Request, slug: str, side: str):
+    ready_board(request, slug)
+    path = store.image_path(slug, side) if side in ("top", "bottom") else None
+    if path is None or not path.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.post("/api/boards/{slug}/names")
+def api_rename(request: Request, slug: str, edit: dict = Body(...)):
+    """One rename from the viewer: {"kind": "net", "n", "anchor", "name"} or {"kind": "comp", "key", "side", ...}."""
+    ready_board(request, slug)
+    with edit_lock:
+        ready_board(request, slug)
+        data = store.read_geometry(slug)
+        ov = overrides.load(store.BOARDS / slug)
+        try:
+            if edit.get("kind") == "net":
+                result = overrides.edit_net(data, ov, edit["n"], edit.get("anchor") or {}, edit.get("name", ""),
+                                            reset=bool(edit.get("reset")))
+            elif edit.get("kind") == "comp":
+                result = overrides.edit_component(data, ov, str(edit["key"]), edit.get("side"), edit.get("name", ""),
+                                                  edit.get("value", ""), edit.get("package", ""),
+                                                  reset=bool(edit.get("reset")))
+            else:
+                raise ValueError("unknown kind of edit")
+        except (KeyError, TypeError, ValueError) as e:
+            raise HTTPException(400, str(e))
+        overrides.save(store.BOARDS / slug, ov)
+        store.write_geometry(slug, data)
+    return result
+
+
+@app.get("/boards/{slug}/names")
+def export_names(request: Request, slug: str):
+    if not logged_in(request):
+        return redirect("/login")
+    if not store.SLUG_RE.match(slug) or not store.get_board(slug):
+        raise HTTPException(404, "no such board")
+    body = json.dumps(overrides.load(store.BOARDS / slug), indent=1)
+    return Response(body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}-names.json"'})
+
+
+@app.post("/boards/{slug}/names")
+def import_names(request: Request, slug: str, names: UploadFile = File(...)):
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b or b["status"] == "processing":
+        return redirect("/")
+    try:
+        ov = overrides.clean(json.loads(names.file.read(8_000_000).decode("utf-8")))
+    except (ValueError, UnicodeDecodeError) as e:
+        return redirect(f"/?msg=Names file not imported: {e}")
+    with edit_lock:
+        overrides.save(store.BOARDS / slug, ov)
+    store.start_processing(slug)        # the names are put on the board while it is processed
     return redirect("/")
 
 

@@ -58,13 +58,18 @@
   button { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px;
            padding: 5px 10px; font: inherit; cursor: pointer; }
   button:hover { background: #2f363d; }
+  form.edit { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #4a5560; display: flex; flex-wrap: wrap; gap: 6px; }
+  form.edit input { flex: 1 1 100%; min-width: 0; background: #101214; color: inherit; border: 1px solid #3a424a;
+    border-radius: 4px; padding: 5px 8px; font: inherit; }
+  form.edit .hint { flex: 1 1 100%; font-size: 12px; color: #6c757d; }
+  form.edit .err { flex: 1 1 100%; font-size: 12px; color: #ff8f8f; }
   #info { margin-top: 10px; min-height: 3.2em; color: #aab2ba; }
   #info b { color: #ffe14d; }
   #info .dim { color: #6c757d; font-size: 12px; }
   #info .warn { color: #e0934d; font-size: 12px; }
   #info .parts { margin-top: 6px; font-size: 12px; line-height: 1.7; max-height: 30vh; overflow: auto; }
   #info .parts span[title] { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; }
-  #search { width: 100%; margin-top: 10px; background: #101214; color: inherit; border: 1px solid #3a424a;
+  #search, #csearch { width: 100%; margin-top: 10px; background: #101214; color: inherit; border: 1px solid #3a424a;
             border-radius: 6px; padding: 6px 8px; font: inherit; }
   a { color: #7fb2ff; text-decoration: none; }
   #back { display: block; font-size: 12px; margin-bottom: 6px; }
@@ -87,6 +92,8 @@
   <span id="side">Top side</span>
   <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
   <datalist id="netlist"></datalist>
+  <input id="csearch" list="complistdl" placeholder="Find component, e.g. D191…" autocomplete="off" hidden>
+  <datalist id="complistdl"></datalist>
   <div id="info">Click a pad, hole or trace.</div>
   <details id="compbox" hidden>
     <summary>Components <span class="n" id="compcount"></span></summary>
@@ -136,6 +143,8 @@ let view = { s: 1, tx: 0, ty: 0, flip: false };
 let sel = null, selPaths = [], selPlanes = [], selHoles = null, dirty = true;
 let selRings = null;      // protected boards: ring each highlighted pad so it can be found when zoomed out
 let compSel = null, compFocus = null, openCat = null, cats = [];   // component locator state
+const ADMIN = document.documentElement.dataset.admin === '1';     // served by the admin site: names can be edited
+let pics = null;            // picture boards: { top: Image, bottom: Image }, no copper at all
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
 
 function resize() {
@@ -168,6 +177,15 @@ function draw() {
   ctx.fillStyle = theme.bg;
   ctx.fillRect(0, 0, cv.width, cv.height);
   applyView();
+  const pic = pics && pics[view.flip ? 'bottom' : 'top'];
+  if (pic && pic.complete && pic.naturalWidth) {      // the picture of the side being looked at
+    const [w, h] = board.images[view.flip ? 'bottom' : 'top'];
+    ctx.globalAlpha = compSel ? 0.6 : 1;
+    ctx.save();
+    if (view.flip) { ctx.translate(w, 0); ctx.scale(-1, 1); }     // the bottom picture is already seen from below
+    ctx.drawImage(pic, 0, 0, w, h);
+    ctx.restore();
+  }
   // far side first so the near side ends up on top
   const order = view.flip ? layers : [...layers].reverse();
   for (const L of order) {
@@ -186,7 +204,7 @@ function draw() {
   }
   if (sel) {
     ctx.fillStyle = theme.hi;
-    ctx.globalAlpha = 0.16;     // big planes and pours: a tint only, so the board stays readable
+    ctx.globalAlpha = 0.16;     // planes and pours: a tint only, their pads are lit instead
     for (const L of order) if (L.on && selPlanes[L.i]) ctx.fill(selPlanes[L.i], 'evenodd');
     ctx.globalAlpha = 1;
     for (const L of order) if (L.on && selPaths[L.i]) ctx.fill(selPaths[L.i], 'evenodd');
@@ -224,7 +242,7 @@ function draw() {
 }
 function loop() { draw(); requestAnimationFrame(loop); }
 
-const idleText = () => board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace.';
+const idleText = () => board && board.images ? 'Pick a kind of part below, or search for one by name.' : board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace.';
 // sel is a Set of net ids, or null
 function selectNets(ids, label) {
   ids = ids.filter(n => n > 0);
@@ -243,7 +261,8 @@ function selectNets(ids, label) {
   for (const L of layers) {
     const p = new Path2D(), big = new Path2D(); let k = 0, kb = 0;
     for (const isl of L.islands) if (sel.has(isl.n)) {
-      if (isl.plane) { big.addPath(isl.path); kb++; } else { p.addPath(isl.path); k++; }
+      if (isl.plane) { big.addPath(isl.path); kb++; if (isl.pads) { p.addPath(isl.pads); k++; } }
+      else { p.addPath(isl.path); k++; }
     }
     selPaths[L.i] = k ? p : null; selPlanes[L.i] = kb ? big : null;
     if (board.protected && L.on) {
@@ -276,10 +295,98 @@ function selectNets(ids, label) {
     html += `<div class="parts">${shown.join(' ')}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
   }
   info.innerHTML = html;
+  if (ADMIN && ids.length === 1) netEditor(ids[0]);
   history.replaceState(null, '', '#net=' + ids.join(','));
   dirty = true;
 }
 function selectNet(n) { selectNets([n]); }
+
+// ---- admin: names given by hand ----
+async function saveName(edit) {
+  const r = await fetch(`api/boards/${encodeURIComponent(board.slug)}/names`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || `could not save (${r.status})`);
+  return j;
+}
+// A point on the net's copper, so the name finds its net again after the board is processed anew.
+function anchorFor(n) {
+  const h = board.holes.find(h => h[3] === n);
+  if (h) return { x: h[0], y: h[1], layer: null };
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  try {
+    for (const L of layers) for (const isl of L.islands) {
+      if (isl.n !== n) continue;
+      const [x0, y0, x1, y1] = isl.b;
+      for (let k = 1; k < 40; k++) for (const [fx, fy] of [[.5, .5], [k / 40, .5], [.5, k / 40], [k / 40, k / 40], [k / 40, 1 - k / 40]]) {
+        const x = +(x0 + (x1 - x0) * fx).toFixed(3), y = +(y0 + (y1 - y0) * fy).toFixed(3);
+        if (ctx.isPointInPath(isl.path, x, y, 'evenodd')) return { x, y, layer: L.name };
+      }
+    }
+  } finally { ctx.restore(); }
+  return null;
+}
+function editForm(fields, hint, onSave, onReset) {
+  const f = document.createElement('form'); f.className = 'edit';
+  f.innerHTML = fields.map(([key, label, value]) =>
+    `<input data-k="${key}" maxlength="80" placeholder="${esc(label)}" title="${esc(label)}" value="${esc(value || '')}">`).join('') +
+    `<button>Save</button>${onReset ? '<button type="button" class="reset">Undo</button>' : ''}` +
+    `<div class="hint">${hint}</div><div class="err"></div>`;
+  const run = async job => {
+    f.querySelector('.err').textContent = '';
+    try { await job(Object.fromEntries([...f.querySelectorAll('input')].map(i => [i.dataset.k, i.value.trim()]))); }
+    catch (e) { f.querySelector('.err').textContent = e.message; }
+  };
+  f.addEventListener('submit', e => { e.preventDefault(); run(onSave); });
+  f.addEventListener('keydown', e => e.stopPropagation());
+  if (onReset) f.querySelector('.reset').onclick = () => run(onReset);
+  return f;
+}
+function netEditor(n) {
+  const mark = board.renamed[n];
+  const done = j => {
+    if (j.name) board.names[n] = j.name; else delete board.names[n];
+    if (j.renamed) board.renamed[n] = j.renamed; else delete board.renamed[n];
+    refreshNetList(); selectNets([n]);
+  };
+  const hint = mark ? `Renamed by hand, was ${mark.was ? '“' + esc(mark.was) + '”' : 'unnamed'}.` : 'Name this net. Leave empty for no name.';
+  info.appendChild(editForm([['name', 'Net name', board.names[n]]], hint,
+    async v => {
+      const anchor = mark || anchorFor(n);
+      if (!anchor) throw new Error('No copper of this net is shown: turn its layer on first.');
+      done(await saveName({ kind: 'net', n, anchor, name: v.name }));
+    },
+    mark && (async () => done(await saveName({ kind: 'net', n, reset: true })))));
+}
+function compEditor(c, el) {
+  const key = c.o || c.n;
+  const done = j => {
+    const old = c.n;
+    c.n = j.n; c.v = j.v; c.p = j.p;
+    if (j.o) c.o = j.o; else delete c.o;
+    if (old !== c.n) for (const list of Object.values(board.parts)) { const i = list.indexOf(old); if (i >= 0) list[i] = c.n; }
+    board.compValue = Object.fromEntries(board.components.map(c => [c.n, [c.v, c.p].filter(Boolean).join(' ')]));
+    buildCats(); refreshCompList(); selectOne(c);
+  };
+  el.appendChild(editForm([['name', 'Name', c.n], ['value', 'Value', c.v], ['package', 'Package', c.p]],
+    c.o ? `Changed by hand, was “${esc(c.o)}”.` : 'Change the name, value or package of this part.',
+    async v => done(await saveName({ kind: 'comp', key, side: c.s, name: v.name, value: v.value, package: v.package })),
+    c.o && (async () => done(await saveName({ kind: 'comp', key, side: c.s, reset: true })))));
+}
+function refreshNetList() {
+  const uniq = [...new Set(Object.values(board.names))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const dl = document.getElementById('netlist');
+  dl.textContent = '';
+  for (const n of uniq) { const o = document.createElement('option'); o.value = n; dl.appendChild(o); }
+  document.getElementById('search').hidden = !uniq.length;
+}
+function refreshCompList() {
+  const dl = document.getElementById('complistdl');
+  dl.textContent = '';
+  for (const n of board.components.map(c => c.n).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
+    const o = document.createElement('option'); o.value = n; dl.appendChild(o);
+  }
+}
 function searchName(text) {
   const q = text.trim().toLowerCase();
   if (!q) return selectNets([]);
@@ -293,12 +400,15 @@ function searchName(text) {
 const CATS = [['Capacitors', ['C']], ['Resistors', ['R']], ['Resistor packs', ['RP', 'RN']], ['Inductors', ['L']],
   ['Ferrite beads', ['FB']], ['Diodes', ['D']], ['LEDs', ['LED']], ['Transistors', ['Q', 'T']], ['ICs', ['U', 'IC']],
   ['Hybrids', ['HY']], ['Crystals and oscillators', ['Y', 'X', 'XTAL', 'OSC']], ['Connectors', ['CN', 'CON', 'P']],
-  ['Jumpers', ['J', 'JP']], ['Fuses', ['F']], ['Switches', ['SW', 'S']], ['Batteries', ['BT']], ['Trimmers', ['VR', 'VC']]];
+  ['Jumpers', ['J', 'JP']], ['E-code parts', ['E']], ['Fuses', ['F']], ['Switches', ['SW', 'S']], ['Batteries', ['BT']], ['Trimmers', ['VR', 'VC']]];
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function buildCats() {
   const byLabel = new Map();
   for (const c of board.components) {
-    const prefix = (/^[A-Za-z]+/.exec(c.n) || [''])[0].toUpperCase();
+    let prefix = (/^[A-Za-z]+/.exec(c.n) || [''])[0].toUpperCase();
+    // Commodore-style names, sorted as the older locator did: E123R is a resistor, E123C a capacitor, XU1 an IC
+    if (prefix === 'E') { const last = c.n.slice(-1).toUpperCase(); prefix = c.v === 'FB' ? 'FB' : last === 'R' || last === 'C' ? last : 'E'; }
+    else if (['XC', 'XR', 'XU', 'EC', 'ER'].includes(prefix)) prefix = prefix[1];
     const known = CATS.findIndex(([, ps]) => ps.includes(prefix));
     const label = known >= 0 ? CATS[known][0] : prefix ? `Other (${prefix})` : 'Other';
     if (!byLabel.has(label)) byLabel.set(label, { label, order: known >= 0 ? known : 100, comps: [], groups: new Map() });
@@ -317,7 +427,7 @@ const onSide = comps => comps.filter(c => c.s === (view.flip ? 'b' : 't')).lengt
 function renderComps() {
   let html = '';
   for (const cat of cats) {
-    const open = cat.label === openCat, all = compSel && compSel.cat === cat && !compSel.group, n = onSide(cat.comps);
+    const open = cat.label === openCat, all = compSel && compSel.cat === cat && !compSel.group && !compSel.one, n = onSide(cat.comps);
     html += `<div class="cat${open ? ' open' : ''}${all ? ' on' : ''}${n ? '' : ' none'}" data-cat="${esc(cat.label)}"><span>${esc(cat.label)}</span><span class="n">${n}</span></div>`;
     if (!open) continue;
     const rows = cat.groups.map(g => [g, onSide(g.comps)]).sort((a, b) => b[1] - a[1]);
@@ -334,6 +444,13 @@ function renderCompInfo() {
   const el = document.getElementById('cinfo');
   if (!compSel) { el.innerHTML = ''; return; }
   const here = compSel.comps.filter(c => c.s === (view.flip ? 'b' : 't')), other = compSel.comps.length - here.length;
+  if (compSel.one) {            // found by name: one part, whichever side it is on
+    const c = compSel.one;
+    el.innerHTML = `<b>${esc(c.n)}</b> on the ${c.s === 'b' ? 'bottom' : 'top'} side` +
+      `<br><span class="dim">${esc([c.v, c.p].filter(Boolean).join(' · ') || 'no value')}</span>`;
+    if (ADMIN) compEditor(c, el);
+    return;
+  }
   const what = compSel.group ? `${esc(compSel.group.v || '(no value)')} ${esc(compSel.group.p)}` : esc(compSel.cat.label);
   let html = `<b>${here.length} × ${what}</b> on the ${view.flip ? 'bottom' : 'top'} side` +
     (other ? `<br><span class="dim">${other} more on the ${view.flip ? 'top' : 'bottom'} side</span>` : '');
@@ -345,12 +462,35 @@ function renderCompInfo() {
 }
 function selectComps(cat, group) {
   compFocus = null;
+  if (compSel && compSel.one) document.getElementById('csearch').value = '';    // the named part is no longer shown
   if (!cat) { compSel = null; }
   else {
     compSel = { cat, group: group || null, comps: group ? group.comps : cat.comps };
     if (sel) selectNets([]);            // locating parts replaces a highlighted net
   }
   renderComps(); dirty = true;
+}
+function searchComp(text) {
+  const q = text.trim().toLowerCase();
+  if (!q) { if (compSel && compSel.one) selectComps(null); return; }
+  const c = board.components.find(c => c.n.toLowerCase() === q);
+  if (!c) {
+    selectNets([]); selectComps(null);
+    document.getElementById('csearch').value = text.trim();     // keep what was typed
+    info.textContent = `No component is named “${text.trim()}”.`;
+    return;
+  }
+  selectOne(c);
+}
+function selectOne(c) {         // show one part, whichever side it is on
+  const cat = cats.find(cat => cat.comps.includes(c));
+  selectComps(cat);
+  compSel = { cat, group: null, comps: [c], one: c };
+  document.getElementById('csearch').value = c.n;
+  info.textContent = idleText();
+  document.getElementById('compbox').open = true;
+  focusComp(c);                 // turns the board to the part's side and centres on it
+  renderComps();
 }
 function focusComp(c) {
   if ((c.s === 'b') !== view.flip) document.getElementById('flip').click();
@@ -378,7 +518,7 @@ document.getElementById('complist').addEventListener('click', e => {
 });
 document.getElementById('cinfo').addEventListener('click', e => {
   const chip = e.target.closest('.chip'); if (!chip || !compSel) return;
-  const c = compSel.comps.find(c => c.n === chip.dataset.name); if (c) focusComp(c);
+  const c = compSel.comps.find(c => c.n === chip.dataset.name); if (c) ADMIN ? selectOne(c) : focusComp(c);   // admin: open it for renaming
 });
 
 function pick(px, py) {
@@ -478,10 +618,10 @@ function showList(list, missing) {
     const a = document.createElement('a');
     a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
     const s = document.createElement('span');
-    s.textContent = `${b.copper_layers} layers · ${b.width} × ${b.height} mm`;
+    s.textContent = `${b.copper_layers ? b.copper_layers + ' layers' : 'components only'} · ${b.width} × ${b.height} mm`;
     a.appendChild(s); box.appendChild(a);
   }
-  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
+  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'csearch', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
 }
 
 async function load() {
@@ -493,7 +633,8 @@ async function load() {
   const meta = list.find(b => b.slug === slug);
   if (!meta) { showList(list, slug); return; }
   board = await (await fetch(`api/boards/${encodeURIComponent(slug)}/geometry`)).json();
-  board.name = meta.title; board.copperLayers = meta.copper_layers;
+  board.name = meta.title; board.copperLayers = meta.copper_layers; board.slug = slug;
+  board.renamed = board.renamed || {};
   if (board.silk && board.silk.length) {
     fetch(`api/boards/${encodeURIComponent(slug)}/silk`).then(r => r.json()).then(data => {
       silk = {};
@@ -503,14 +644,27 @@ async function load() {
     }).catch(() => {});
   }
   if (list.length > 1) document.getElementById('back').hidden = false;
+  if (ADMIN) { const back = document.getElementById('back'); back.hidden = false; back.href = '/'; back.textContent = '‹ Admin · editing names'; }
+  if (board.images) {
+    pics = {};
+    for (const side of Object.keys(board.images)) {
+      pics[side] = new Image();
+      pics[side].onload = () => { dirty = true; };
+      pics[side].src = `api/boards/${encodeURIComponent(slug)}/image/${side}`;
+    }
+  }
   let inner = 0;
   const bigArea = 0.2 * (board.bbox[2] - board.bbox[0]) * (board.bbox[3] - board.bbox[1]);
+  const hasPours = board.layers.some(l => l.islands.some(isl => isl.p !== undefined));
   layers = board.layers.map((l, i) => {
     const innerIdx = (l.name === 'top' || l.name === 'bottom') ? 0 : inner++;
     const path = new Path2D();
     for (const isl of l.islands) {
       isl.path = new Path2D(isl.d); delete isl.d; path.addPath(isl.path);
-      isl.plane = (isl.b[2] - isl.b[0]) * (isl.b[3] - isl.b[1]) > bigArea;   // plane or large pour
+      // a pour or plane carries its pads in p; geometry made before that existed: go by size
+      isl.plane = isl.p !== undefined || (!hasPours && (isl.b[2] - isl.b[0]) * (isl.b[3] - isl.b[1]) > bigArea);
+      if (isl.p) isl.pads = new Path2D(isl.p);
+      delete isl.p;
     }
     return { i, name: l.name, innerIdx, color: '', path, islands: l.islands, on: true };
   });
@@ -549,7 +703,7 @@ async function load() {
     themeName = pickTheme.value; custom = {};           // a new theme clears hand-picked colours
     store.set('theme', themeName); store.set('colors', custom); applyTheme();
   };
-  document.getElementById('themerow').hidden = false;
+  document.getElementById('themerow').hidden = !!board.images;      // nothing to colour on a picture
   applyTheme();
   board.names = board.names || {}; board.alts = board.alts || {};
   board.parts = board.parts || {};
@@ -558,24 +712,29 @@ async function load() {
   if (board.components.length) {
     buildCats(); renderComps();
     document.getElementById('compbox').hidden = false;
+    if (board.images) document.getElementById('compbox').open = true;
+    refreshCompList();
+    const cbox = document.getElementById('csearch');
+    cbox.hidden = false;
+    cbox.addEventListener('change', () => searchComp(cbox.value));
+    cbox.addEventListener('keydown', e => { if (e.key === 'Enter') searchComp(cbox.value); e.stopPropagation(); });
   }
-  const uniq = [...new Set(Object.values(board.names))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  if (uniq.length) {
-    const dl = document.getElementById('netlist');
-    for (const n of uniq) { const o = document.createElement('option'); o.value = n; dl.appendChild(o); }
+  {
     const box = document.getElementById('search');
-    box.hidden = false;
+    refreshNetList();
     box.addEventListener('change', () => searchName(box.value));
     box.addEventListener('keydown', e => { if (e.key === 'Enter') searchName(box.value); e.stopPropagation(); });
   }
   resize(); fit();
   if (q.get('side') === 'bottom') document.getElementById('flip').click();    // ?side=bottom in a link
+  info.textContent = idleText();
   const m = /net=([\d,]+)/.exec(location.hash); if (m) selectNets(m[1].split(',').map(Number));
+  const cm = /comp=([^&]+)/.exec(location.hash);
+  if (cm && board.components.length) { document.getElementById('csearch').value = decodeURIComponent(cm[1]); searchComp(decodeURIComponent(cm[1])); }
   const nm = /name=([^&]+)/.exec(location.hash); if (nm) searchName(decodeURIComponent(nm[1]));
   const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
   if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
-  info.textContent = idleText();
-  statusEl.textContent = (board.protected ? 'Traces are not published for this board · ' : '') + `${board.nets} nets · ${board.holes.length} holes · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  statusEl.textContent = (board.protected ? 'Traces are not published for this board · ' : '') + (board.images ? `${board.components.length} components` : `${board.nets} nets · ${board.holes.length} holes`) + ` · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   loop();
 }
 load().catch(e => { document.getElementById('title').textContent = 'Failed to load: ' + e.message; });

@@ -29,7 +29,7 @@ from gerbonara import graphic_objects as go
 from gerbonara import graphic_primitives as gp
 from gerbonara.utils import approximate_arc
 
-from . import lay6, pnp
+from . import kicad, lay6, overrides, picture, pnp
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -135,6 +135,17 @@ def ring_path(coords):
 
 def poly_path(poly):
     return ring_path(poly.exterior.coords) + "".join(ring_path(r.coords) for r in poly.interiors)
+
+
+POUR_WIDTH = 5.0    # mm: copper this wide in both directions is a pour, not a trace or a pad
+POUR_AREA = 5.0     # mm2 of such copper an island needs before it counts as a pour
+
+
+def is_pour(poly):
+    """True for a copper pour or plane: an island with an area no trace or pad would have."""
+    if poly.area < POUR_WIDTH * POUR_WIDTH:
+        return False
+    return poly.buffer(-POUR_WIDTH / 2, quad_segs=2).area > POUR_AREA
 
 
 class DSU:
@@ -249,25 +260,55 @@ def main(src, out, silk_out=None, pads_only=False):
     src = Path(src)
     t0 = time.time()
 
+    # A KiCad board file is a complete source by itself: copper, holes, nets and components.
+    # A project archive may hold several (backups, panels); the largest is the board.
+    kc = None
+    kfiles = [f for f in src.iterdir() if f.is_file() and f.suffix.lower() == ".kicad_pcb"]
+    if kfiles:
+        kfile = max(kfiles, key=lambda f: f.stat().st_size)
+        try:
+            kc = kicad.read(kfile)
+        except (kicad.KicadError, RecursionError, ValueError) as e:
+            sys.exit(f"could not read {kfile.name}: {e}")
+
     layers = []
-    for f in sorted(src.iterdir()):
-        name = classify(f.name) if f.is_file() else None
-        if name:
-            layers.append((name, f))
+    if kc:
+        layers = [(name, (shapes, pad_shapes)) for name, shapes, pad_shapes in kc["layers"]]
+    else:
+        for f in sorted(src.iterdir()):
+            name = classify(f.name) if f.is_file() else None
+            if name:
+                layers.append((name, f))
     layers.sort(key=lambda x: layer_sort_key(x[0]))
+    if not layers and picture.find(src):
+        # No copper at all, only pictures of the board and a part list: a component locator and nothing more.
+        try:
+            print(json.dumps(picture.build(src, out)))
+        except (ValueError, OSError) as e:
+            sys.exit(str(e))
+        return
     if not layers:
-        sys.exit("no copper layers found")
+        sys.exit("no copper layers, KiCad board or board pictures found")
 
     islands = []        # (layer index, polygon)
     per_layer = []
     flashes = []        # per layer: pad shapes, used for the pads-only output
     for li, (name, f) in enumerate(layers):
         t = time.time()
-        polys, pad_shapes = layer_copper(f)
+        if kc:
+            copper = unary_union(f[0]) if f[0] else None
+            polys = ([g for g in shapely.get_parts(copper) if g.geom_type == "Polygon" and g.area > 1e-6]
+                     if copper is not None else [])
+            pad_shapes = f[1]
+        else:
+            polys, pad_shapes = layer_copper(f)
         per_layer.append(polys)
         flashes.append(pad_shapes)
         islands += [(li, p) for p in polys]
         print(f"  {name:8s} {len(polys):6d} islands  {time.time() - t:5.1f}s", file=sys.stderr)
+
+    if not islands:
+        sys.exit("the board has no copper")
 
     offset = [0]
     for polys in per_layer:
@@ -275,9 +316,9 @@ def main(src, out, silk_out=None, pads_only=False):
     dsu = DSU(len(islands))
 
     # Drill holes join every island they touch, on all layers.
-    holes = []
+    holes = list(kc["holes"]) if kc else []
     for f in sorted(src.iterdir()):
-        if f.suffix.lower() not in DRILL_EXT:
+        if kc or f.suffix.lower() not in DRILL_EXT:
             continue
         ex = ExcellonFile.open(f)
         for o in ex.objects:
@@ -317,14 +358,26 @@ def main(src, out, silk_out=None, pads_only=False):
 
     out_layers = []
     for li, (name, f) in enumerate(layers):
-        out_layers.append({
-            "name": name,
-            "islands": [{"n": net_of(offset[li] + i),
-                         "b": [round(p.bounds[0], 3), round(-p.bounds[3], 3),
-                               round(p.bounds[2], 3), round(-p.bounds[1], 3)],
-                         "d": poly_path(p)}
-                        for i, p in enumerate(per_layer[li])],
-        })
+        entries = [{"n": net_of(offset[li] + i),
+                    "b": [round(p.bounds[0], 3), round(-p.bounds[3], 3),
+                          round(p.bounds[2], 3), round(-p.bounds[1], 3)],
+                    "d": poly_path(p)}
+                   for i, p in enumerate(per_layer[li])]
+        # Pours and planes: the viewer only tints these and lights up the pads in them ("p").
+        pours = {i for i, p in enumerate(per_layer[li]) if is_pour(p)}
+        if pours:
+            inside = collections.defaultdict(list)
+            for shape in flashes[li]:
+                pt = shape.representative_point()
+                hit = next((int(i) for i in trees[li].query(pt)
+                            if int(i) in pours and per_layer[li][int(i)].intersects(pt)), None)
+                if hit is not None:
+                    inside[hit].append(shape)
+            for i in pours:
+                merged = unary_union(inside[i]) if inside[i] else None
+                entries[i]["p"] = "".join(poly_path(g) for g in shapely.get_parts(merged)
+                                          if g.geom_type == "Polygon") if merged is not None else ""
+        out_layers.append({"name": name, "islands": entries})
     out_holes = [[round(x, 3), round(-y, 3), round(d, 3), net_of(gi) if gi is not None else 0]
                  for (x, y, d), gi in zip(holes, hole_island)]
 
@@ -332,22 +385,28 @@ def main(src, out, silk_out=None, pads_only=False):
     names, alts, parts, components, lay6_note = {}, {}, {}, [], None
     lay_pads = None     # pads of an aligned layout file
     layer_index = {name: li for li, (name, _) in enumerate(layers)}
-    for f in sorted(src.iterdir()):
-        if f.suffix.lower() != ".lay6":
-            continue
-        try:
-            lay = lay6.read(f)
-        except (lay6.Lay6Error, struct.error) as e:
-            lay6_note = f"could not read {f.name}: {e}"
-            break
-        # The Gerber export may use another origin than the layout file, so the
-        # through-hole pads are matched against the drill holes to find the shift.
-        dx, dy, matched = align_offset([(p["x"], p["y"]) for p in lay["pads"] if p["tht"]],
-                                       [(x, y) for x, y, _ in holes])
-        if matched < 0.8:
-            lay6_note = (f"{f.name} does not line up with the drill file "
-                         f"(only {matched:.0%} of its pads sit on a hole), so it was not used")
-            break
+    for f in ([kfile] if kc else sorted(src.iterdir())):
+        if kc:
+            lay, dx, dy = kc, 0.0, 0.0      # the board file's own pads: already in place
+            if kc["unfilled"]:
+                lay6_note = (f"{kc['unfilled']} copper zone(s) were saved unfilled and are missing: "
+                             "fill all zones in KiCad (B), save and upload again")
+        else:
+            if f.suffix.lower() != ".lay6":
+                continue
+            try:
+                lay = lay6.read(f)
+            except (lay6.Lay6Error, struct.error) as e:
+                lay6_note = f"could not read {f.name}: {e}"
+                break
+            # The Gerber export may use another origin than the layout file, so the
+            # through-hole pads are matched against the drill holes to find the shift.
+            dx, dy, matched = align_offset([(p["x"], p["y"]) for p in lay["pads"] if p["tht"]],
+                                           [(x, y) for x, y, _ in holes])
+            if matched < 0.8:
+                lay6_note = (f"{f.name} does not line up with the drill file "
+                             f"(only {matched:.0%} of its pads sit on a hole), so it was not used")
+                break
         for pad in lay["pads"]:
             pad["x"] += dx
             pad["y"] += dy
@@ -395,6 +454,35 @@ def main(src, out, silk_out=None, pads_only=False):
                 components = [component_entry(c, (c["x"] - 1, c["y"] - 1, c["x"] + 1, c["y"] + 1), 0, 0, 1)
                               for c in rows]
                 break
+
+    # Names given by hand in the admin site go on top of whatever the files say.
+    ov = overrides.load(Path(out).parent)
+    renamed, lost = {}, overrides.apply_components(components, parts, ov)
+    for e in ov["nets"]:
+        pt, n = Point(e["x"], -e["y"]), None
+        on = [layer_index[e["layer"]]] if e["layer"] in layer_index else [] if e["layer"] else range(len(layers))
+        for li in on:
+            if trees[li] is None:
+                continue
+            hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
+            if hit is not None:
+                n = net_of(offset[li] + hit)
+                break
+        if n is None and e["was"]:          # the copper moved: the net that still has the original name
+            same = [k for k, v in names.items() if v == e["was"] and k not in renamed]
+            n = same[0] if len(same) == 1 else None
+        if n is None:
+            lost += 1
+            continue
+        if n not in renamed:
+            renamed[n] = {"x": e["x"], "y": e["y"], "layer": e["layer"], "was": names.get(n, "")}
+        if e["name"]:
+            names[n] = e["name"]
+        else:
+            names.pop(n, None)
+    if lost:
+        lay6_note = ((lay6_note + " ") if lay6_note else "") + \
+            f"{lost} hand-made name(s) no longer match anything on the board and were left out."
 
     # Protected boards: publish pads only. Traces, pours, vias and inner layers never leave the server.
     if pads_only:
@@ -446,17 +534,17 @@ def main(src, out, silk_out=None, pads_only=False):
     allb = shapely.total_bounds(shapely.GeometryCollection([p for _, p in islands]))
     bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]
 
-    outline = []
+    outline = list(kc["outline"]) if kc else []
     for f in src.iterdir():
-        if "outline" in f.name.lower():
+        if not kc and "outline" in f.name.lower():
             for obj in GerberFile.open(f).objects:
                 for p in obj.to_primitives("mm"):
                     if isinstance(p, gp.Line):
                         outline.append([round(p.x1, 3), round(-p.y1, 3), round(p.x2, 3), round(-p.y2, 3)])
 
-    silk = {}
+    silk = dict(kc["silk"]) if kc and silk_out else {}
     if silk_out:
-        for f in sorted(src.iterdir()):
+        for f in ([] if kc else sorted(src.iterdir())):
             side = silk_side(f.name) if f.is_file() else None
             if side and side not in silk:
                 silk[side] = silk_layer(f)
@@ -466,7 +554,7 @@ def main(src, out, silk_out=None, pads_only=False):
 
     data = {"unit": "mm", "bbox": bbox, "silk": sorted(silk), "protected": bool(pads_only), "nets": len(net_id),
             "layers": out_layers, "holes": out_holes, "outline": outline,
-            "names": names, "alts": alts, "parts": parts, "components": components}
+            "names": names, "alts": alts, "parts": parts, "components": components, "renamed": renamed}
     raw = json.dumps(data, separators=(",", ":")).encode()
     if str(out).endswith(".gz"):
         raw = gzip.compress(raw, 6)

@@ -1,4 +1,5 @@
 """Data directory, database and board processing shared by both apps."""
+import gzip
 import hashlib
 import hmac
 import json
@@ -125,11 +126,42 @@ def silk_path(slug):
     return BOARDS / slug / "silk.json.gz"
 
 
+def read_geometry(slug):
+    with gzip.open(geometry_path(slug), "rt", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def write_geometry(slug, data):
+    out = geometry_path(slug)
+    tmp = out.with_suffix(".edit.gz")
+    tmp.write_bytes(gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6))
+    tmp.replace(out)
+    with db() as con:
+        con.execute("UPDATE boards SET named=? WHERE slug=?", (len(data.get("names", {})), slug))
+
+
+def image_path(slug, side):
+    """The picture of one side of a picture board (side is 'top' or 'bottom')."""
+    return BOARDS / slug / f"{side}.png"
+
+
 def unpack_zip(fileobj, dest):
     """Unpack an uploaded archive flat into dest, refusing anything suspicious."""
     dest.mkdir(parents=True)
+    # A bare KiCad board file instead of an archive
+    head = fileobj.read(64)
+    fileobj.seek(0)
+    if head.lstrip().startswith(b"(kicad_pcb"):
+        with open(dest / "board.kicad_pcb", "wb") as out:
+            shutil.copyfileobj(fileobj, out)
+        return
     with zipfile.ZipFile(fileobj) as z:
         infos = [i for i in z.infolist() if not i.is_dir()]
+        # A zipped KiCad project: only the board files are wanted, not libraries, 3D models or backups
+        boards = [i for i in infos if i.filename.lower().endswith(".kicad_pcb")
+                  and "-backups/" not in i.filename.replace("\\", "/").lower()]
+        if boards:
+            infos = boards
         if len(infos) > MAX_FILES:
             raise ValueError(f"archive has more than {MAX_FILES} files")
         if sum(i.file_size for i in infos) > MAX_UNPACKED:
@@ -154,7 +186,7 @@ def save_lay6(slug, fileobj):
 
 
 def create_board(title, fileobj, lay6_file=None, protected=False):
-    """Store an uploaded gerber zip and start processing it. Returns the slug."""
+    """Store an uploaded gerber zip, KiCad project or board file, or picture-locator zip, and start processing it. Returns the slug."""
     base = slugify(title)
     slug, n = base, 2
     while get_board(slug) or (BOARDS / slug).exists():
