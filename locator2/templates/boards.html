@@ -19,6 +19,13 @@
   <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file adds net names and components. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
 
+<h2>Import a board</h2>
+<form class="card row" method="post" action="/boards/import" enctype="multipart/form-data">
+  <label class="muted">Board export (.locator2.zip) <input type="file" name="export" accept=".zip" required></label>
+  <button class="primary">Import</button>
+  <div class="muted">A board exported from this or another Locator2 site, with its files, the names given by hand, title, link, description and its Public and Pads-only settings. It is processed here again, then shows up like any other board.</div>
+</form>
+
 <h2>Boards</h2>
 <div class="card">
 {% if boards %}
@@ -70,6 +77,8 @@
     </td>
     <td>
       <form method="post" action="/boards/{{ b.slug }}/reprocess"><button>Reprocess</button></form>
+      <form method="get" action="/boards/{{ b.slug }}/export"
+            title="Download the whole board with its hand-made names, to import into another Locator2 site"><button>Export</button></form>
       <form method="post" action="/boards/{{ b.slug }}/delete"
             data-title="{{ b.title }}"
             onsubmit="return confirm('Delete ' + this.dataset.title + ' and its files?')"><button class="danger">Delete</button></form>

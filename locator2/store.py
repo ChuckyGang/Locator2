@@ -15,6 +15,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import overrides
+
 DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
 BOARDS = DATA / "boards"
 DB_PATH = DATA / "locator2.db"
@@ -177,18 +179,23 @@ def unpack_zip(fileobj, dest):
                   and "-backups/" not in i.filename.replace("\\", "/").lower()]
         if boards:
             infos = boards
-        if len(infos) > MAX_FILES:
-            raise ValueError(f"archive has more than {MAX_FILES} files")
-        if sum(i.file_size for i in infos) > MAX_UNPACKED:
-            raise ValueError("archive is too large when unpacked")
-        seen = set()
-        for i in infos:
-            name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(i.filename.replace("\\", "/")).name)
-            if not name or name.startswith(".") or name.lower() in seen:
-                continue
-            seen.add(name.lower())
-            with z.open(i) as src, open(dest / name, "wb") as out:
-                shutil.copyfileobj(src, out)
+        extract_flat(z, infos, dest)
+
+
+def extract_flat(z, infos, dest):
+    """Copy archive members into dest without their folders, under safe names, within the size limits."""
+    if len(infos) > MAX_FILES:
+        raise ValueError(f"archive has more than {MAX_FILES} files")
+    if sum(i.file_size for i in infos) > MAX_UNPACKED:
+        raise ValueError("archive is too large when unpacked")
+    seen = set()
+    for i in infos:
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(i.filename.replace("\\", "/")).name)
+        if not name or name.startswith(".") or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        with z.open(i) as src, open(dest / name, "wb") as out:
+            shutil.copyfileobj(src, out)
 
 
 def save_lay6(slug, fileobj):
@@ -217,6 +224,77 @@ def create_board(title, fileobj, lay6_file=None, protected=False, url="", descri
         con.execute("INSERT INTO boards(slug,title,status,created,protected,url,description) VALUES(?,?,?,?,?,?,?)",
                     (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
                      1 if protected else 0, clean_url(url), clean_description(description)))
+    start_processing(slug)
+    return slug
+
+
+# ---- whole boards moved between Locator2 sites ----
+# An export is a zip: locator2-board.json (title, link, description, switches), names.json
+# (the names given by hand) and src/ (the files the board was made from). The importing site
+# processes the board itself, so it is not tied to the extractor version that made the export.
+
+MANIFEST = "locator2-board.json"
+EXPORT_FORMAT = "locator2-board"
+
+
+def export_board(slug, fileobj):
+    """Write the export zip of a board to an open binary file."""
+    b = get_board(slug)
+    src = BOARDS / slug / "src"
+    manifest = {"format": EXPORT_FORMAT, "version": 1,
+                "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
+                "protected": bool(b["protected"]), "public": bool(b["public"])}
+    with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.writestr(MANIFEST, json.dumps(manifest, indent=1))
+        names = BOARDS / slug / overrides.FILE
+        if names.exists():
+            z.write(names, overrides.FILE)
+        for f in sorted(src.iterdir()):
+            if f.is_file():
+                z.write(f, "src/" + f.name)
+
+
+def import_board(fileobj):
+    """Add a board from an export zip, with its names, and start processing it. Returns the slug."""
+    try:
+        z = zipfile.ZipFile(fileobj)
+    except zipfile.BadZipFile:
+        raise ValueError("not a zip file")
+    with z:
+        try:
+            manifest = json.loads(z.read(MANIFEST).decode("utf-8"))
+        except KeyError:
+            raise ValueError("not a Locator2 board export (no locator2-board.json in it)")
+        if not isinstance(manifest, dict) or manifest.get("format") != EXPORT_FORMAT:
+            raise ValueError("not a Locator2 board export")
+        if manifest.get("version") != 1:
+            raise ValueError(f"export version {manifest.get('version')} is not known to this site; update Locator2")
+        title = " ".join(str(manifest.get("title") or "").split())[:120] or "Imported board"
+        ov = None
+        if overrides.FILE in z.namelist():
+            ov = overrides.clean(json.loads(z.read(overrides.FILE).decode("utf-8")))
+        infos = [i for i in z.infolist() if not i.is_dir() and i.filename.startswith("src/")]
+        if not infos:
+            raise ValueError("the export holds no board files")
+        base = slugify(title)
+        slug, n = base, 2
+        while get_board(slug) or (BOARDS / slug).exists():
+            slug, n = f"{base[:60]}-{n}", n + 1
+        try:
+            (BOARDS / slug / "src").mkdir(parents=True)
+            extract_flat(z, infos, BOARDS / slug / "src")
+            if ov is not None:
+                overrides.save(BOARDS / slug, ov)
+        except Exception:
+            shutil.rmtree(BOARDS / slug, ignore_errors=True)
+            raise
+    with db() as con:
+        con.execute("INSERT INTO boards(slug,title,status,created,protected,public,url,description) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     1 if manifest.get("protected") else 0, 0 if manifest.get("public") is False else 1,
+                     clean_url(manifest.get("url")), clean_description(manifest.get("description"))))
     start_processing(slug)
     return slug
 

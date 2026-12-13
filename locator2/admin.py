@@ -1,5 +1,7 @@
 """Admin site: upload and manage boards. Runs on its own port, never behind the public proxy."""
 import json
+import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -7,6 +9,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import overrides, store
@@ -78,6 +81,37 @@ def upload(request: Request, title: str = Form(...), archive: UploadFile = File(
     except Exception as e:
         return redirect(f"/?msg=Upload failed: {e}")
     return redirect("/")
+
+
+@app.post("/boards/import")
+def import_board(request: Request, export: UploadFile = File(...)):
+    """A board exported from this or another Locator2 site, names given by hand included."""
+    if not logged_in(request):
+        return redirect("/login")
+    try:
+        slug = store.import_board(export.file)
+    except (ValueError, UnicodeDecodeError) as e:
+        return redirect(f"/?msg=Import failed: {e}")
+    return redirect(f"/?msg=Imported as {slug}; it is being processed.")
+
+
+@app.get("/boards/{slug}/export")
+def export_board(request: Request, slug: str):
+    """The whole board in one file: source files, names given by hand, title, link and switches."""
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b:
+        raise HTTPException(404, "no such board")
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            store.export_board(slug, fh)
+    except Exception:
+        os.unlink(path)
+        raise
+    return FileResponse(path, media_type="application/zip", filename=f"{slug}.locator2.zip",
+                        background=BackgroundTask(os.unlink, path))
 
 
 @app.post("/boards/{slug}/lay6")
