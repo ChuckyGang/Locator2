@@ -256,6 +256,23 @@ def layer_sort_key(name):
     return (1, int(re.sub(r"\D", "", n) or 0))
 
 
+def pad_list(shapes, net_at):
+    """Pad centres, sizes and nets, for the viewer to print net names in when zoomed in: [x, y, w, h, net]."""
+    out, seen = [], set()
+    for shape in shapes:
+        n = net_at(shape)
+        if not n:
+            continue
+        x0, y0, x1, y1 = shape.bounds
+        c = shape.centroid if shape.convex_hull.area < shape.area * 1.3 else shape.representative_point()
+        key = (round(c.x, 2), round(c.y, 2))
+        if key in seen:                     # one pad flashed twice
+            continue
+        seen.add(key)
+        out.append([round(c.x, 3), round(-c.y, 3), round(x1 - x0, 3), round(y1 - y0, 3), n])
+    return out
+
+
 def main(src, out, silk_out=None, pads_only=False):
     src = Path(src)
     t0 = time.time()
@@ -377,7 +394,13 @@ def main(src, out, silk_out=None, pads_only=False):
                 merged = unary_union(inside[i]) if inside[i] else None
                 entries[i]["p"] = "".join(poly_path(g) for g in shapely.get_parts(merged)
                                           if g.geom_type == "Polygon") if merged is not None else ""
-        out_layers.append({"name": name, "islands": entries})
+        def net_at(shape, li=li):
+            if trees[li] is None:
+                return 0
+            pt = shape.representative_point()
+            hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
+            return net_of(offset[li] + hit) if hit is not None else 0
+        out_layers.append({"name": name, "islands": entries, "pads": pad_list(flashes[li], net_at)})
     out_holes = [[round(x, 3), round(-y, 3), round(d, 3), net_of(gi) if gi is not None else 0]
                  for (x, y, d), gi in zip(holes, hole_island)]
 
@@ -525,7 +548,10 @@ def main(src, out, silk_out=None, pads_only=False):
                                       round(shape.bounds[2], 3), round(-shape.bounds[1], 3)],
                                 "d": poly_path(shape)})
                 all_kept.append(shape)
-            out_layers.append({"name": layers[li][0], "islands": entries})
+            out_layers.append({"name": layers[li][0], "islands": entries,
+                               "pads": [[round((e["b"][0] + e["b"][2]) / 2, 3), round((e["b"][1] + e["b"][3]) / 2, 3),
+                                         round(e["b"][2] - e["b"][0], 3), round(e["b"][3] - e["b"][1], 3), e["n"]]
+                                        for e in entries]})
         pad_tree = STRtree(all_kept) if all_kept else None
         out_holes = [h for h, (x, y, d) in zip(out_holes, holes)        # only holes that sit in a published pad
                      if h[3] and pad_tree is not None

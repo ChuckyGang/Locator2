@@ -21,6 +21,7 @@
   #themerow { margin-top: 4px; cursor: default; }
   span.sw.silk { width: 18px; height: 18px; border-radius: 3px; flex: none; background: #eceff1;
                  box-shadow: inset 0 0 0 1px #3a424a; }
+  span.sw.names { width: 18px; height: 18px; flex: none; font: 700 11px/18px sans-serif; text-align: center; color: #eceff1; }
   #tip { position: absolute; pointer-events: none; padding: 3px 8px; border-radius: 6px; font-size: 13px;
          font-weight: 600; background: #181b1f; color: #ffe14d; border: 1px solid #3a424a;
          box-shadow: 0 2px 8px rgba(0,0,0,.5); white-space: nowrap; z-index: 5; }
@@ -172,6 +173,7 @@ let compSel = null, compFocus = null, openCat = null, cats = [];   // component 
 const ADMIN = document.documentElement.dataset.admin === '1';     // served by the admin site: names can be edited
 let pics = null;            // picture boards: { top: Image, bottom: Image }, no copper at all
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
+let namesOn = store.get('padnames', true);      // net names printed in pads once they are big enough on screen
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -265,6 +267,34 @@ function draw() {
   }
   ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
+  if (namesOn) drawPadNames(order);
+}
+// Net names in the pads of the nearest layer shown, sized to fit and only where they fit.
+const MIN_FONT = 7, MAX_FONT = 15, CHAR_W = 0.6;
+function drawPadNames(order) {
+  const L = order.filter(l => l.on && l.pads && l.pads.length).pop();
+  if (!L || L.maxPad * view.s < 12) return;          // nothing can hold a name yet: skip the whole layer
+  const dpr = window.devicePixelRatio || 1, s = view.s, sx = view.flip ? -s : s;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = theme.bg; ctx.fillStyle = theme.silk;
+  let font = 0;
+  for (const [x, y, w, h, n] of L.pads) {
+    const name = board.names[n];
+    if (!name) continue;
+    const X = view.tx + sx * x, Y = view.ty + s * y, pw = w * s, ph = h * s;
+    if (X + pw < 0 || X - pw > W || Y + ph < 0 || Y - ph > H) continue;
+    const across = Math.min(ph * 0.7, pw * 0.92 / (name.length * CHAR_W));    // written along the pad's width
+    const up = Math.min(pw * 0.7, ph * 0.92 / (name.length * CHAR_W));        // or along its height
+    const f = Math.min(MAX_FONT, Math.floor(Math.max(across, up)));
+    if (f < MIN_FONT) continue;
+    if (f !== font) { font = f; ctx.font = `600 ${f}px sans-serif`; ctx.lineWidth = Math.max(2, f / 4); }
+    ctx.globalAlpha = sel && !sel.has(n) ? 0.45 : 1;
+    if (up > across) ctx.setTransform(0, -dpr, dpr, 0, X * dpr, Y * dpr);
+    else ctx.setTransform(dpr, 0, 0, dpr, X * dpr, Y * dpr);
+    ctx.strokeText(name, 0, 0); ctx.fillText(name, 0, 0);
+  }
+  ctx.globalAlpha = 1;
 }
 function loop() { draw(); requestAnimationFrame(loop); }
 
@@ -754,7 +784,9 @@ async function load() {
       if (isl.p) isl.pads = new Path2D(isl.p);
       delete isl.p;
     }
-    return { i, name: l.name, innerIdx, color: '', path, islands: l.islands, on: true };
+    const pads = l.pads || [];
+    const maxPad = pads.reduce((m, p) => Math.max(m, p[2], p[3]), 0);
+    return { i, name: l.name, innerIdx, color: '', path, islands: l.islands, on: true, pads, maxPad };
   });
   holesPath = new Path2D();
   for (const [x, y, d] of board.holes) { holesPath.moveTo(x + d / 2, y); holesPath.arc(x, y, d / 2, 0, 7); }
@@ -783,6 +815,14 @@ async function load() {
     lab.innerHTML = `<input type="checkbox"><span class="sw silk"></span><span>silkscreen</span>`;
     lab.firstChild.checked = silkOn;
     lab.firstChild.onchange = e => { silkOn = e.target.checked; store.set('silk', silkOn); dirty = true; };
+    box.appendChild(lab);
+  }
+  if (layers.some(L => L.pads.length)) {
+    const lab = document.createElement('label');
+    lab.title = 'Zoom in to see the net name in each pad';
+    lab.innerHTML = `<input type="checkbox"><span class="sw names">Aa</span><span>net names on pads</span>`;
+    lab.firstChild.checked = namesOn;
+    lab.firstChild.onchange = e => { namesOn = e.target.checked; store.set('padnames', namesOn); dirty = true; };
     box.appendChild(lab);
   }
   const pickTheme = document.getElementById('theme');
