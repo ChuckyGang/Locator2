@@ -48,6 +48,7 @@
       {% endif %}
       {% if b.status == 'ready' %}
       <div class="row" style="margin-top:6px">
+        <a href="/preview?board={{ b.slug }}" target="_blank">View</a>
         <a href="/view?board={{ b.slug }}">Edit names</a>
         <a href="/boards/{{ b.slug }}/names" title="Download the names given by hand, to import again after a re-upload">Export names</a>
       </div>

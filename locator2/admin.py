@@ -111,6 +111,14 @@ def view(request: Request):
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/preview")
+def preview(request: Request):
+    """The plain public viewer, served here so hidden boards can be looked at too. Same /api routes as /view."""
+    if not logged_in(request):
+        return redirect("/login")
+    return HTMLResponse((WEB / "index.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/boards")
 def api_boards(request: Request):
     if not logged_in(request):
