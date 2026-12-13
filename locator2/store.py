@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import zipfile
 from datetime import datetime, timezone
@@ -46,7 +47,9 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 # columns added after the first release: name -> definition
 ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  "protected": "INTEGER NOT NULL DEFAULT 0", "copper_layers": "INTEGER",
-                 "url": "TEXT", "description": "TEXT"}
+                 "url": "TEXT", "description": "TEXT",
+                 # imported from a repair export: published data only, no source files, cannot be reprocessed
+                 "sealed": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def clean_url(url):
@@ -241,7 +244,9 @@ def export_board(slug, fileobj):
     """Write the export zip of a board to an open binary file."""
     b = get_board(slug)
     src = BOARDS / slug / "src"
-    manifest = {"format": EXPORT_FORMAT, "version": 1,
+    if b["sealed"]:
+        raise ValueError("this board came from a repair export and has no source files; it can only be exported for repair")
+    manifest = {"format": EXPORT_FORMAT, "version": 1, "kind": "source",
                 "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
                 "protected": bool(b["protected"]), "public": bool(b["public"])}
@@ -271,16 +276,18 @@ def import_board(fileobj):
         if manifest.get("version") != 1:
             raise ValueError(f"export version {manifest.get('version')} is not known to this site; update Locator2")
         title = " ".join(str(manifest.get("title") or "").split())[:120] or "Imported board"
+        kind = manifest.get("kind", "source")
+        if kind == "repair":
+            return import_repair(z, manifest, title)
+        if kind != "source":
+            raise ValueError(f"unknown kind of export: {kind}")
         ov = None
         if overrides.FILE in z.namelist():
             ov = overrides.clean(json.loads(z.read(overrides.FILE).decode("utf-8")))
         infos = [i for i in z.infolist() if not i.is_dir() and i.filename.startswith("src/")]
         if not infos:
             raise ValueError("the export holds no board files")
-        base = slugify(title)
-        slug, n = base, 2
-        while get_board(slug) or (BOARDS / slug).exists():
-            slug, n = f"{base[:60]}-{n}", n + 1
+        slug = unique_slug(title)
         try:
             (BOARDS / slug / "src").mkdir(parents=True)
             extract_flat(z, infos, BOARDS / slug / "src")
@@ -299,7 +306,131 @@ def import_board(fileobj):
     return slug
 
 
+# ---- repair exports: what the public site shows of a pads-only board, and nothing else ----
+# No Gerbers, layout or board files: traces, pours, vias and inner layers are not in the file at all,
+# so the site that imports it cannot show them, whatever it is told. The imported board is "sealed":
+# names can still be edited, but it cannot be reprocessed or switched to full copper.
+
+REPAIR_FILES = ("geometry.json.gz", "silk.json.gz", "thumb.png")
+
+
+def unique_slug(title):
+    base = slugify(title)
+    slug, n = base, 2
+    while get_board(slug) or (BOARDS / slug).exists():
+        slug, n = f"{base[:60]}-{n}", n + 1
+    return slug
+
+
+def is_pads_only(path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh).get("protected") is True
+    except (OSError, ValueError):
+        return False
+
+
+def run_extract(src, out, silk_out, pads_only):
+    """Run the extractor in its own process; returns its summary. Hand-made names are read from out's folder."""
+    r = subprocess.run([sys.executable, "-m", "locator2.extract", str(src), str(out), str(silk_out),
+                        *(["pads-only"] if pads_only else [])],
+                       capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def export_repair(slug, fileobj):
+    """Write a repair export of a board: pads, holes, outline, silkscreen, names and parts, no traces.
+
+    A board shown with full copper is extracted again in pads-only mode for this; that takes as long as
+    processing it. A protected board's published file is used as it is, once checked to be pads-only."""
+    b = get_board(slug)
+    if b["status"] != "ready":
+        raise ValueError("the board is still being processed")
+    if not b["copper_layers"]:
+        raise ValueError("a pictures-only board has no copper to hide: use the normal export")
+    bdir = BOARDS / slug
+    work = None
+    try:
+        geometry = geometry_path(slug)
+        files = {"geometry.json.gz": geometry, "silk.json.gz": silk_path(slug), "thumb.png": thumb_path(slug)}
+        if not is_pads_only(geometry):
+            work = Path(tempfile.mkdtemp(prefix="export-", dir=DATA))
+            if (bdir / overrides.FILE).exists():
+                shutil.copy(bdir / overrides.FILE, work / overrides.FILE)
+            run_extract(bdir / "src", work / "geometry.tmp.gz", work / "silk.tmp.gz", pads_only=True)
+            files = {"geometry.json.gz": work / "geometry.tmp.gz", "silk.json.gz": work / "silk.tmp.gz",
+                     "thumb.png": work / "thumb.tmp.png"}
+        if not is_pads_only(files["geometry.json.gz"]):        # never let full copper out by mistake
+            raise RuntimeError("the pads-only data could not be made")
+        manifest = {"format": EXPORT_FORMAT, "version": 1, "kind": "repair",
+                    "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
+                    "public": bool(b["public"]), "copper_layers": b["copper_layers"] or 0}
+        with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            z.writestr(MANIFEST, json.dumps(manifest, indent=1))
+            if (bdir / overrides.FILE).exists():
+                z.write(bdir / overrides.FILE, overrides.FILE)
+            for name, path in files.items():
+                if path.exists():
+                    z.write(path, name, compress_type=zipfile.ZIP_STORED if name.endswith(".gz") else None)
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def import_repair(z, manifest, title):
+    names = set(z.namelist())
+    if "geometry.json.gz" not in names:
+        raise ValueError("the repair export holds no board data")
+    for name in REPAIR_FILES:
+        if name in names and z.getinfo(name).file_size > MAX_UNPACKED:
+            raise ValueError("the repair export is too large")
+    try:
+        data = json.loads(gzip.decompress(z.read("geometry.json.gz")).decode("utf-8"))
+    except (OSError, ValueError, EOFError):
+        raise ValueError("the board data in the export is damaged")
+    if not isinstance(data, dict) or data.get("protected") is not True or not isinstance(data.get("layers"), list) \
+            or not isinstance(data.get("bbox"), list) or len(data["bbox"]) != 4:
+        raise ValueError("the board data in the export is not a pads-only board")
+    ov = overrides.clean(json.loads(z.read(overrides.FILE).decode("utf-8"))) if overrides.FILE in names else None
+    slug = unique_slug(title)
+    bdir = BOARDS / slug
+    try:
+        bdir.mkdir(parents=True)
+        for name in REPAIR_FILES:
+            if name in names:
+                (bdir / name).write_bytes(z.read(name))
+        if ov is not None:
+            overrides.save(bdir, ov)
+    except Exception:
+        shutil.rmtree(bdir, ignore_errors=True)
+        raise
+    x0, y0, x1, y1 = (float(v) for v in data["bbox"])
+    try:
+        copper = max(0, min(64, int(manifest.get("copper_layers") or 0)))
+    except (TypeError, ValueError):
+        copper = 0
+    with db() as con:
+        con.execute("INSERT INTO boards(slug,title,status,created,protected,sealed,public,url,description,"
+                    "nets,holes,layers,width,height,named,components,copper_layers,note) "
+                    "VALUES(?,?,'ready',?,1,1,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (slug, title, datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     0 if manifest.get("public") is False else 1,
+                     clean_url(manifest.get("url")), clean_description(manifest.get("description")),
+                     int(data.get("nets") or 0), len(data.get("holes") or []),
+                     json.dumps([str(l.get("name", "")) for l in data["layers"] if isinstance(l, dict)]),
+                     round(x1 - x0, 2), round(y1 - y0, 2), len(data.get("names") or {}),
+                     len(data.get("components") or []), copper or len(data["layers"]),
+                     "Imported from a repair export: pads only, no source files."))
+    return slug
+
+
 def start_processing(slug):
+    b = get_board(slug)
+    if b and b["sealed"]:
+        return          # nothing to process from: the board came as published data only
     with db() as con:
         con.execute("UPDATE boards SET status='processing', error=NULL WHERE slug=?", (slug,))
     threading.Thread(target=_process, args=(slug,), daemon=True).start()
@@ -312,13 +443,7 @@ def _process(slug):
     thumb_tmp = BOARDS / slug / "thumb.tmp.png"
     try:
         # A protected board gets a pads-only file; the full copper is never written to the public data.
-        mode = ["pads-only"] if get_board(slug)["protected"] else []
-        r = subprocess.run([sys.executable, "-m", "locator2.extract", str(BOARDS / slug / "src"), str(tmp),
-                            str(silk_tmp), *mode],
-                           capture_output=True, text=True, timeout=1800)
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
-        info = json.loads(r.stdout.strip().splitlines()[-1])
+        info = run_extract(BOARDS / slug / "src", tmp, silk_tmp, pads_only=bool(get_board(slug)["protected"]))
         tmp.replace(out)
         if thumb_tmp.exists():
             thumb_tmp.replace(thumb_path(slug))

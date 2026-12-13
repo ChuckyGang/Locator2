@@ -23,7 +23,7 @@
 <form class="card row" method="post" action="/boards/import" enctype="multipart/form-data">
   <label class="muted">Board export (.locator2.zip) <input type="file" name="export" accept=".zip" required></label>
   <button class="primary">Import</button>
-  <div class="muted">A board exported from this or another Locator2 site, with its files, the names given by hand, title, link, description and its Public and Pads-only settings. It is processed here again, then shows up like any other board.</div>
+  <div class="muted">A board exported from this or another Locator2 site. A full export brings its files, the names given by hand, title, link, description and its Public and Pads-only settings, and is processed here again. A repair export brings pads, holes, silkscreen and names only: it is ready at once, stays pads only for good and cannot be reprocessed; its names can still be edited.</div>
 </form>
 
 <h2>Boards</h2>
@@ -47,7 +47,7 @@
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
     <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
-      {% if b.status != 'processing' %}
+      {% if b.status != 'processing' and not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
         <input type="file" name="lay6" accept=".lay6" required>
         <button>{{ 'Replace' if b.named else 'Add' }} .lay6</button>
@@ -59,11 +59,13 @@
         <a href="/view?board={{ b.slug }}">Edit names</a>
         <a href="/boards/{{ b.slug }}/names" title="Download the names given by hand, to import again after a re-upload">Export names</a>
       </div>
+      {% if not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/names" enctype="multipart/form-data" class="row" style="margin-top:6px"
             onsubmit="return confirm('Replace the hand-made names of this board with the ones in the file?')">
         <input type="file" name="names" accept=".json" required>
         <button>Import names</button>
       </form>
+      {% endif %}
       {% endif %}</td>
     <td>
       <form method="post" action="/boards/{{ b.slug }}/toggle">
@@ -71,14 +73,26 @@
       </form>
     </td>
     <td>
+      {% if b.sealed %}
+      <span class="muted" title="Imported from a repair export: the traces were never sent here">Pads only<br>(sealed)</span>
+      {% else %}
       <form method="post" action="/boards/{{ b.slug }}/protect">
         <button title="Protected boards publish pads only: no traces, pours, vias or inner layers">{{ 'Pads only' if b.protected else 'Full' }}</button>
       </form>
+      {% endif %}
     </td>
     <td>
+      {% if not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/reprocess"><button>Reprocess</button></form>
       <form method="get" action="/boards/{{ b.slug }}/export"
-            title="Download the whole board with its hand-made names, to import into another Locator2 site"><button>Export</button></form>
+            title="The whole board WITH its Gerbers / layout files and hand-made names: enough to make the board. For your own sites only."><button>Export full</button></form>
+      {% endif %}
+      {% if b.status == 'ready' and b.copper_layers %}
+      <form method="get" action="/boards/{{ b.slug }}/export"
+            title="Pads, holes, silkscreen, net and part names only: no traces, no Gerbers. The receiving site cannot show traces or switch the board to full.{% if not b.protected %} Takes about as long as processing the board.{% endif %}"
+            {% if not b.protected %}onsubmit="this.querySelector('button').textContent='Preparing…'"{% endif %}>
+        <input type="hidden" name="kind" value="repair"><button>Export for repair</button></form>
+      {% endif %}
       <form method="post" action="/boards/{{ b.slug }}/delete"
             data-title="{{ b.title }}"
             onsubmit="return confirm('Delete ' + this.dataset.title + ' and its files?')"><button class="danger">Delete</button></form>

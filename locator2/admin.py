@@ -92,12 +92,15 @@ def import_board(request: Request, export: UploadFile = File(...)):
         slug = store.import_board(export.file)
     except (ValueError, UnicodeDecodeError) as e:
         return redirect(f"/?msg=Import failed: {e}")
+    if store.get_board(slug)["sealed"]:
+        return redirect(f"/?msg=Imported as {slug} (repair export: pads only, ready to view).")
     return redirect(f"/?msg=Imported as {slug}; it is being processed.")
 
 
 @app.get("/boards/{slug}/export")
-def export_board(request: Request, slug: str):
-    """The whole board in one file: source files, names given by hand, title, link and switches."""
+def export_board(request: Request, slug: str, kind: str = "source"):
+    """kind=source: the whole board, source files included, names given by hand, title, link and switches.
+    kind=repair: pads, holes, outline, silkscreen, names and parts only; no traces, nothing to make the board from."""
     if not logged_in(request):
         return redirect("/login")
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
@@ -106,11 +109,15 @@ def export_board(request: Request, slug: str):
     fd, path = tempfile.mkstemp(suffix=".zip")
     try:
         with os.fdopen(fd, "wb") as fh:
-            store.export_board(slug, fh)
+            (store.export_repair if kind == "repair" else store.export_board)(slug, fh)
+    except (ValueError, RuntimeError) as e:
+        os.unlink(path)
+        return redirect(f"/?msg=Export failed: {e}")
     except Exception:
         os.unlink(path)
         raise
-    return FileResponse(path, media_type="application/zip", filename=f"{slug}.locator2.zip",
+    name = f"{slug}.repair.locator2.zip" if kind == "repair" else f"{slug}.locator2.zip"
+    return FileResponse(path, media_type="application/zip", filename=name,
                         background=BackgroundTask(os.unlink, path))
 
 
@@ -119,7 +126,7 @@ def add_lay6(request: Request, slug: str, lay6: UploadFile = File(...)):
     if not logged_in(request):
         return redirect("/login")
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
-    if b and b["status"] != "processing" and lay6.filename:
+    if b and b["status"] != "processing" and lay6.filename and not b["sealed"]:
         store.save_lay6(slug, lay6.file)
         store.start_processing(slug)
     return redirect("/")
@@ -224,6 +231,8 @@ def import_names(request: Request, slug: str, names: UploadFile = File(...)):
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
     if not b or b["status"] == "processing":
         return redirect("/")
+    if b["sealed"]:
+        return redirect("/?msg=This board came from a repair export and cannot be processed again; edit its names in the viewer.")
     try:
         ov = overrides.clean(json.loads(names.file.read(8_000_000).decode("utf-8")))
     except (ValueError, UnicodeDecodeError) as e:
@@ -243,6 +252,8 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
     if b:
         if action == "delete":
             store.delete_board(slug)
+        elif action in ("reprocess", "protect") and b["sealed"]:
+            return redirect("/?msg=This board came from a repair export: it has no source files, so it stays pads only.")
         elif action == "reprocess" and b["status"] != "processing":
             store.start_processing(slug)
         elif action == "protect" and b["status"] != "processing":
