@@ -49,7 +49,8 @@ ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  "protected": "INTEGER NOT NULL DEFAULT 0", "copper_layers": "INTEGER",
                  "url": "TEXT", "description": "TEXT",
                  # imported from a repair export: published data only, no source files, cannot be reprocessed
-                 "sealed": "INTEGER NOT NULL DEFAULT 0"}
+                 "sealed": "INTEGER NOT NULL DEFAULT 0",
+                 "schematic_url": "TEXT", "schematic_name": "TEXT"}
 
 
 def clean_url(url):
@@ -160,6 +161,107 @@ def write_geometry(slug, data):
         con.execute("UPDATE boards SET named=? WHERE slug=?", (len(data.get("names", {})), slug))
 
 
+# ---- a picture of the board for the board list, and its schematics, both given by hand ----
+
+MAX_PICTURE = 8 * 1024 * 1024
+MAX_SCHEMATIC = 60 * 1024 * 1024
+FILE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}
+
+
+def sniff(head):
+    """The kind of an uploaded file from its first bytes, or None."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    return None
+
+
+def _given_file(slug, stem):
+    for kind in FILE_TYPES:
+        path = BOARDS / slug / f"{stem}.{kind}"
+        if path.exists():
+            return path
+    return None
+
+
+def picture_file(slug):
+    return _given_file(slug, "picture")
+
+
+def schematic_file(slug):
+    return _given_file(slug, "schematic")
+
+
+def _save_given(slug, stem, data, allowed, limit, what):
+    kind = sniff(data[:16])
+    if kind not in allowed:
+        raise ValueError(f"the {what} must be a " + " or ".join(k.upper() for k in allowed) + " file")
+    if len(data) > limit:
+        raise ValueError(f"the {what} is larger than {limit // (1024 * 1024)} MB")
+    old = _given_file(slug, stem)
+    tmp = BOARDS / slug / f"{stem}.upload"
+    tmp.write_bytes(data)
+    if old is not None:
+        old.unlink()
+    tmp.replace(BOARDS / slug / f"{stem}.{kind}")
+
+
+def save_picture(slug, data):
+    _save_given(slug, "picture", data, ("png", "jpg", "webp"), MAX_PICTURE, "picture")
+
+
+def save_schematic(slug, data, filename=""):
+    _save_given(slug, "schematic", data, ("pdf", "png", "jpg", "webp"), MAX_SCHEMATIC, "schematic")
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", Path(filename or "").name)[:100]
+    with db() as con:
+        con.execute("UPDATE boards SET schematic_name=? WHERE slug=?", (name or None, slug))
+
+
+def remove_given(slug, stem):
+    path = _given_file(slug, stem)
+    if path is not None:
+        path.unlink()
+    if stem == "schematic":
+        with db() as con:
+            con.execute("UPDATE boards SET schematic_name=NULL WHERE slug=?", (slug,))
+
+
+def schematic_link(b, prefix="api/boards/"):
+    """Where the Schematics button points: the uploaded file, else the link given, else nothing."""
+    if schematic_file(b["slug"]) is not None:
+        return f"{prefix}{b['slug']}/schematic"
+    return b.get("schematic_url") or ""
+
+
+def _export_given(slug, z, manifest):
+    """Put the hand-given picture and schematic in an export, both kinds."""
+    b = get_board(slug)
+    manifest["schematic_url"] = b["schematic_url"] or ""
+    manifest["schematic_name"] = b["schematic_name"] or ""
+    for path in (picture_file(slug), schematic_file(slug)):
+        if path is not None:
+            z.write(path, path.name)
+
+
+def _import_given(slug, z, manifest):
+    names = set(z.namelist())
+    for kind in FILE_TYPES:         # a file that does not pass is left out, the board still comes in
+        try:
+            if f"picture.{kind}" in names and z.getinfo(f"picture.{kind}").file_size <= MAX_PICTURE:
+                save_picture(slug, z.read(f"picture.{kind}"))
+            if f"schematic.{kind}" in names and z.getinfo(f"schematic.{kind}").file_size <= MAX_SCHEMATIC:
+                save_schematic(slug, z.read(f"schematic.{kind}"), str(manifest.get("schematic_name") or ""))
+        except ValueError:
+            pass
+    with db() as con:
+        con.execute("UPDATE boards SET schematic_url=? WHERE slug=?", (clean_url(manifest.get("schematic_url")) or None, slug))
+
+
 def image_path(slug, side):
     """The picture of one side of a picture board (side is 'top' or 'bottom')."""
     return BOARDS / slug / f"{side}.png"
@@ -251,6 +353,7 @@ def export_board(slug, fileobj):
                 "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
                 "protected": bool(b["protected"]), "public": bool(b["public"])}
     with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        _export_given(slug, z, manifest)
         z.writestr(MANIFEST, json.dumps(manifest, indent=1))
         names = BOARDS / slug / overrides.FILE
         if names.exists():
@@ -296,12 +399,13 @@ def import_board(fileobj):
         except Exception:
             shutil.rmtree(BOARDS / slug, ignore_errors=True)
             raise
-    with db() as con:
-        con.execute("INSERT INTO boards(slug,title,status,created,protected,public,url,description) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     1 if manifest.get("protected") else 0, 0 if manifest.get("public") is False else 1,
-                     clean_url(manifest.get("url")), clean_description(manifest.get("description"))))
+        with db() as con:
+            con.execute("INSERT INTO boards(slug,title,status,created,protected,public,url,description) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
+                        (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                         1 if manifest.get("protected") else 0, 0 if manifest.get("public") is False else 1,
+                         clean_url(manifest.get("url")), clean_description(manifest.get("description"))))
+        _import_given(slug, z, manifest)
     start_processing(slug)
     return slug
 
@@ -369,6 +473,7 @@ def export_repair(slug, fileobj):
                     "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
                     "public": bool(b["public"]), "copper_layers": b["copper_layers"] or 0}
         with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            _export_given(slug, z, manifest)
             z.writestr(MANIFEST, json.dumps(manifest, indent=1))
             if (bdir / overrides.FILE).exists():
                 z.write(bdir / overrides.FILE, overrides.FILE)
@@ -424,6 +529,7 @@ def import_repair(z, manifest, title):
                      round(x1 - x0, 2), round(y1 - y0, 2), len(data.get("names") or {}),
                      len(data.get("components") or []), copper or len(data["layers"]),
                      "Imported from a repair export: pads only, no source files."))
+    _import_given(slug, z, manifest)
     return slug
 
 
@@ -472,8 +578,10 @@ def delete_board(slug):
     shutil.rmtree(BOARDS / slug, ignore_errors=True)
 
 
-def update_board(slug, title=None, public=None, protected=None, url=None, description=None):
+def update_board(slug, title=None, public=None, protected=None, url=None, description=None, schematic_url=None):
     with db() as con:
+        if schematic_url is not None:
+            con.execute("UPDATE boards SET schematic_url=? WHERE slug=?", (clean_url(schematic_url) or None, slug))
         if url is not None:
             con.execute("UPDATE boards SET url=? WHERE slug=?", (clean_url(url), slug))
         if description is not None:

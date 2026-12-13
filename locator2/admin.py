@@ -62,6 +62,8 @@ def index(request: Request, msg: str = ""):
     boards = store.list_boards()
     for b in boards:
         b["layer_list"] = ", ".join(json.loads(b["layers"] or "[]"))
+        b["has_picture"] = store.picture_file(b["slug"]) is not None
+        b["schematic_file"] = store.schematic_file(b["slug"]) is not None
     return templates.TemplateResponse(request, "boards.html", {
         "boards": boards, "msg": msg, "busy": any(b["status"] == "processing" for b in boards)})
 
@@ -121,6 +123,44 @@ def export_board(request: Request, slug: str, kind: str = "source"):
                         background=BackgroundTask(os.unlink, path))
 
 
+@app.get("/boards/{slug}/thumb")
+def board_thumb(request: Request, slug: str):
+    """The picture the board list shows: one given by hand, else the one made while processing."""
+    if not logged_in(request):
+        raise HTTPException(401, "not logged in")
+    path = (store.picture_file(slug) or store.thumb_path(slug)) if store.SLUG_RE.match(slug) else None
+    if path is None or not path.exists():
+        path = store.image_path(slug, "top") if path is not None else None
+    if path is None or not path.exists():
+        raise HTTPException(404, "no picture")
+    return FileResponse(path, media_type=store.FILE_TYPES.get(path.suffix[1:], "image/png"),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/boards/{slug}/picture")
+def set_picture(request: Request, slug: str, picture: UploadFile = File(...)):
+    if not logged_in(request):
+        return redirect("/login")
+    if store.SLUG_RE.match(slug) and store.get_board(slug):
+        try:
+            store.save_picture(slug, picture.file.read(store.MAX_PICTURE + 1))
+        except ValueError as e:
+            return redirect(f"/?msg=Picture not saved: {e}")
+    return redirect("/")
+
+
+@app.post("/boards/{slug}/schematic")
+def set_schematic(request: Request, slug: str, schematic: UploadFile = File(...)):
+    if not logged_in(request):
+        return redirect("/login")
+    if store.SLUG_RE.match(slug) and store.get_board(slug):
+        try:
+            store.save_schematic(slug, schematic.file.read(store.MAX_SCHEMATIC + 1), schematic.filename or "")
+        except ValueError as e:
+            return redirect(f"/?msg=Schematic not saved: {e}")
+    return redirect("/")
+
+
 @app.post("/boards/{slug}/lay6")
 def add_lay6(request: Request, slug: str, lay6: UploadFile = File(...)):
     if not logged_in(request):
@@ -166,7 +206,18 @@ def api_boards(request: Request):
         raise HTTPException(401, "not logged in")
     return [{"slug": b["slug"], "title": b["title"], "width": b["width"], "height": b["height"],
              "copper_layers": b["copper_layers"] or 0, "url": b["url"] or "",
-             "description": b["description"] or ""} for b in store.list_boards() if b["status"] == "ready"]
+             "description": b["description"] or "", "schematic": store.schematic_link(b)}
+            for b in store.list_boards() if b["status"] == "ready"]
+
+
+@app.get("/api/boards/{slug}/schematic")
+def api_board_schematic(request: Request, slug: str):
+    b = ready_board(request, slug)
+    path = store.schematic_file(slug)
+    if path is None:
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type=store.FILE_TYPES[path.suffix[1:]],
+                        filename=b["schematic_name"] or f"{slug}-schematic{path.suffix}", content_disposition_type="inline")
 
 
 @app.get("/api/boards/{slug}/{what}")
@@ -245,13 +296,17 @@ def import_names(request: Request, slug: str, names: UploadFile = File(...)):
 
 @app.post("/boards/{slug}/{action}")
 def board_action(request: Request, slug: str, action: str, title: str = Form(""),
-                 url: str = Form(""), description: str = Form("")):
+                 url: str = Form(""), description: str = Form(""), schematic_url: str = Form("")):
     if not logged_in(request):
         return redirect("/login")
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
     if b:
         if action == "delete":
             store.delete_board(slug)
+        elif action == "nopicture":
+            store.remove_given(slug, "picture")
+        elif action == "noschematic":
+            store.remove_given(slug, "schematic")
         elif action in ("reprocess", "protect") and b["sealed"]:
             return redirect("/?msg=This board came from a repair export: it has no source files, so it stays pads only.")
         elif action == "reprocess" and b["status"] != "processing":
@@ -265,7 +320,8 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
         elif action == "rename" and title.strip():
             store.update_board(slug, title=title.strip()[:120])
         elif action == "details":
-            if url.strip() and not store.clean_url(url):
-                return redirect("/?msg=The project link must start with http:// or https://")
-            store.update_board(slug, url=url, description=description)
+            for link in (url, schematic_url):
+                if link.strip() and not store.clean_url(link):
+                    return redirect("/?msg=Links must start with http:// or https://")
+            store.update_board(slug, url=url, description=description, schematic_url=schematic_url)
     return redirect("/")

@@ -42,8 +42,27 @@
       <form method="post" action="/boards/{{ b.slug }}/details" class="row" style="margin-top:6px">
         <input type="url" name="url" value="{{ b.url or '' }}" placeholder="Project page link" maxlength="500">
         <input type="text" name="description" value="{{ b.description or '' }}" placeholder="Short description" maxlength="300">
+        <input type="url" name="schematic_url" value="{{ b.schematic_url or '' }}" placeholder="Schematics link, if not uploaded" maxlength="500">
         <button>Save</button>
       </form>
+      <div class="given">
+        {% if b.status == 'ready' %}<img src="/boards/{{ b.slug }}/thumb" alt="" loading="lazy">{% endif %}
+        <div>
+          <form method="post" action="/boards/{{ b.slug }}/picture" enctype="multipart/form-data" class="row">
+            <span class="muted">List picture{% if b.has_picture %} (own){% endif %}:</span>
+            <input type="file" name="picture" accept=".png,.jpg,.jpeg,.webp" required>
+            <button>{{ 'Replace' if b.has_picture else 'Upload' }}</button>
+          </form>
+          {% if b.has_picture %}<form method="post" action="/boards/{{ b.slug }}/nopicture"><button title="Go back to the picture made from the copper">Use generated picture</button></form>{% endif %}
+          <form method="post" action="/boards/{{ b.slug }}/schematic" enctype="multipart/form-data" class="row" style="margin-top:4px">
+            <span class="muted">Schematics:{% if b.schematic_file %} <a href="/api/boards/{{ b.slug }}/schematic" target="_blank">{{ b.schematic_name or 'file' }}</a>{% endif %}</span>
+            <input type="file" name="schematic" accept=".pdf,.png,.jpg,.jpeg,.webp" required>
+            <button>{{ 'Replace' if b.schematic_file else 'Upload' }}</button>
+          </form>
+          {% if b.schematic_file %}<form method="post" action="/boards/{{ b.slug }}/noschematic"
+              onsubmit="return confirm('Remove the schematic file?')"><button>Remove schematics file</button></form>{% endif %}
+        </div>
+      </div>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
     <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}

@@ -41,7 +41,8 @@ def summary(b):
             "layers": json.loads(b["layers"] or "[]"), "width": b["width"], "height": b["height"],
             "protected": bool(b["protected"]), "url": b["url"] or "", "description": b["description"] or "",
             # the real stack-up, also for protected boards that publish only two layers
-            "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]"))}
+            "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]")),
+            "schematic": store.schematic_link(b)}
 
 
 @app.get("/api/boards")
@@ -84,12 +85,24 @@ def image(slug: str, side: str):
 @app.get("/api/boards/{slug}/thumb")
 def thumbnail(slug: str):
     board(slug)
-    path = store.thumb_path(slug)
+    path = store.picture_file(slug) or store.thumb_path(slug)       # a picture given by hand comes first
     if not path.exists():
         path = store.image_path(slug, "top")        # picture boards: their own picture
     if not path.exists():
         raise HTTPException(404, "this board has no picture yet")
-    return FileResponse(path, media_type="image/png")
+    return FileResponse(path, media_type=store.FILE_TYPES.get(path.suffix[1:], "image/png"),
+                        headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/boards/{slug}/schematic")
+def schematic(slug: str):
+    b = board(slug)
+    path = store.schematic_file(slug)
+    if path is None:
+        raise HTTPException(404, "this board has no schematic file")
+    name = store.get_board(slug)["schematic_name"] or f"{slug}-schematic{path.suffix}"
+    return FileResponse(path, media_type=store.FILE_TYPES[path.suffix[1:]], filename=name,
+                        content_disposition_type="inline", headers={"X-Content-Type-Options": "nosniff"})
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
