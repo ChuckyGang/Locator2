@@ -75,6 +75,13 @@
   #back { display: block; font-size: 12px; margin-bottom: 6px; }
   a.board { display: block; padding: 6px 0; }
   a.board span { display: block; color: #8b949e; font-size: 12px; }
+  .entry { padding: 6px 0; border-bottom: 1px solid #23282d; }
+  .entry:last-child { border-bottom: 0; }
+  .entry a.board { padding: 0; }
+  .entry .desc { margin-top: 3px; font-size: 12px; color: #aab2ba; }
+  #project { display: block; text-align: center; margin: 0 0 10px; padding: 5px 10px; border-radius: 6px;
+             background: #1c3150; border: 1px solid #2f4f7a; color: #cfe0ff; }
+  #project:hover { background: #24406a; }
   [hidden] { display: none !important; }
   #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     pointer-events: none; }
@@ -96,6 +103,7 @@
 <div id="panel">
   <a id="back" href="./" hidden>‹ All boards</a>
   <h1 id="title">Loading…</h1>
+  <a id="project" target="_blank" rel="noopener noreferrer" hidden>Project page ↗</a>
   <div id="layers"></div>
   <label id="themerow" hidden>Colours <select id="theme"></select></label>
   <hr id="sep">
@@ -629,11 +637,19 @@ function showList(list, missing) {
   const box = document.getElementById('layers');
   if (!list.length) box.textContent = 'No boards have been published yet.';
   for (const b of list) {
+    const entry = document.createElement('div');
+    entry.className = 'entry';
     const a = document.createElement('a');
     a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
     const s = document.createElement('span');
     s.textContent = `${b.copper_layers ? b.copper_layers + ' layers' : 'components only'} · ${b.width} × ${b.height} mm`;
-    a.appendChild(s); box.appendChild(a);
+    a.appendChild(s); entry.appendChild(a);
+    if (b.description) {
+      const d = document.createElement('div');
+      d.className = 'desc'; d.textContent = b.description;
+      entry.appendChild(d);
+    }
+    box.appendChild(entry);
   }
   for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'csearch', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
 }
@@ -684,6 +700,10 @@ async function load() {
   const meta = list.find(b => b.slug === slug);
   if (!meta) { loadingEl.hidden = true; showList(list, slug); return; }
   document.getElementById('title').textContent = meta.title;
+  if (/^https?:\/\//i.test(meta.url || '')) {
+    const pl = document.getElementById('project');
+    pl.href = meta.url; pl.hidden = false;
+  }
   const what = `Downloading ${meta.title}…`;
   board = await fetchJSON(`api/boards/${encodeURIComponent(slug)}/geometry`, what);
   loading('Drawing the board…', meta.copper_layers ? `${meta.copper_layers} copper layers` : '');

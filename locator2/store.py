@@ -43,7 +43,18 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 # columns added after the first release: name -> definition
 ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
-                 "protected": "INTEGER NOT NULL DEFAULT 0", "copper_layers": "INTEGER"}
+                 "protected": "INTEGER NOT NULL DEFAULT 0", "copper_layers": "INTEGER",
+                 "url": "TEXT", "description": "TEXT"}
+
+
+def clean_url(url):
+    """A project link as typed in the admin: only http(s) links are kept, anything else becomes empty."""
+    url = (url or "").strip()[:500]
+    return url if re.match(r"https?://[^\s]+$", url, re.I) else ""
+
+
+def clean_description(text):
+    return " ".join((text or "").split())[:300]
 
 
 def db():
@@ -185,7 +196,7 @@ def save_lay6(slug, fileobj):
         shutil.copyfileobj(fileobj, out)
 
 
-def create_board(title, fileobj, lay6_file=None, protected=False):
+def create_board(title, fileobj, lay6_file=None, protected=False, url="", description=""):
     """Store an uploaded gerber zip, KiCad project or board file, or picture-locator zip, and start processing it. Returns the slug."""
     base = slugify(title)
     slug, n = base, 2
@@ -199,9 +210,9 @@ def create_board(title, fileobj, lay6_file=None, protected=False):
         shutil.rmtree(BOARDS / slug, ignore_errors=True)
         raise
     with db() as con:
-        con.execute("INSERT INTO boards(slug,title,status,created,protected) VALUES(?,?,?,?,?)",
+        con.execute("INSERT INTO boards(slug,title,status,created,protected,url,description) VALUES(?,?,?,?,?,?,?)",
                     (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     1 if protected else 0))
+                     1 if protected else 0, clean_url(url), clean_description(description)))
     start_processing(slug)
     return slug
 
@@ -250,8 +261,12 @@ def delete_board(slug):
     shutil.rmtree(BOARDS / slug, ignore_errors=True)
 
 
-def update_board(slug, title=None, public=None, protected=None):
+def update_board(slug, title=None, public=None, protected=None, url=None, description=None):
     with db() as con:
+        if url is not None:
+            con.execute("UPDATE boards SET url=? WHERE slug=?", (clean_url(url), slug))
+        if description is not None:
+            con.execute("UPDATE boards SET description=? WHERE slug=?", (clean_description(description), slug))
         if protected is not None:
             con.execute("UPDATE boards SET protected=? WHERE slug=?", (1 if protected else 0, slug))
         if title:

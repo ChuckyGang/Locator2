@@ -65,7 +65,8 @@ def index(request: Request, msg: str = ""):
 
 @app.post("/boards")
 def upload(request: Request, title: str = Form(...), archive: UploadFile = File(...),
-           lay6: UploadFile | None = File(None), protected: str = Form("")):
+           lay6: UploadFile | None = File(None), protected: str = Form(""),
+           url: str = Form(""), description: str = Form("")):
     if not logged_in(request):
         return redirect("/login")
     title = title.strip()[:120]
@@ -73,7 +74,7 @@ def upload(request: Request, title: str = Form(...), archive: UploadFile = File(
         return redirect("/?msg=Give the board a title.")
     try:
         store.create_board(title, archive.file, lay6.file if lay6 and lay6.filename else None,
-                           protected=bool(protected))
+                           protected=bool(protected), url=url, description=description)
     except Exception as e:
         return redirect(f"/?msg=Upload failed: {e}")
     return redirect("/")
@@ -115,7 +116,8 @@ def api_boards(request: Request):
     if not logged_in(request):
         raise HTTPException(401, "not logged in")
     return [{"slug": b["slug"], "title": b["title"], "width": b["width"], "height": b["height"],
-             "copper_layers": b["copper_layers"] or 0} for b in store.list_boards() if b["status"] == "ready"]
+             "copper_layers": b["copper_layers"] or 0, "url": b["url"] or "",
+             "description": b["description"] or ""} for b in store.list_boards() if b["status"] == "ready"]
 
 
 @app.get("/api/boards/{slug}/{what}")
@@ -191,7 +193,8 @@ def import_names(request: Request, slug: str, names: UploadFile = File(...)):
 
 
 @app.post("/boards/{slug}/{action}")
-def board_action(request: Request, slug: str, action: str, title: str = Form("")):
+def board_action(request: Request, slug: str, action: str, title: str = Form(""),
+                 url: str = Form(""), description: str = Form("")):
     if not logged_in(request):
         return redirect("/login")
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
@@ -208,4 +211,8 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
             store.update_board(slug, public=not b["public"])
         elif action == "rename" and title.strip():
             store.update_board(slug, title=title.strip()[:120])
+        elif action == "details":
+            if url.strip() and not store.clean_url(url):
+                return redirect("/?msg=The project link must start with http:// or https://")
+            store.update_board(slug, url=url, description=description)
     return redirect("/")

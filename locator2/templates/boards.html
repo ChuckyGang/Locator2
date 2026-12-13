@@ -13,6 +13,8 @@
   <label class="muted">Gerber zip, KiCad board or picture zip <input type="file" name="archive" accept=".zip,.kicad_pcb" required></label>
   <label class="muted">Sprint Layout file, optional <input type="file" name="lay6" accept=".lay6"></label>
   <label class="muted"><input type="checkbox" name="protected" value="1"> Protected: publish pads only, no traces</label>
+  <input type="url" name="url" placeholder="Project page link, optional" maxlength="500">
+  <input type="text" name="description" placeholder="Short description, optional" maxlength="300" size="40">
   <button class="primary">Upload</button>
   <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file adds net names and components. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
@@ -30,6 +32,11 @@
         <button>Rename</button>
       </form>
       <div class="muted">{{ b.slug }}{% if b.copper_layers %} · {{ b.copper_layers }} layers{% endif %}</div>
+      <form method="post" action="/boards/{{ b.slug }}/details" class="row" style="margin-top:6px">
+        <input type="url" name="url" value="{{ b.url or '' }}" placeholder="Project page link" maxlength="500">
+        <input type="text" name="description" value="{{ b.description or '' }}" placeholder="Short description" maxlength="300">
+        <button>Save</button>
+      </form>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
     <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
