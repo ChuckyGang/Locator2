@@ -81,4 +81,15 @@ def image(slug: str, side: str):
     return FileResponse(path, media_type="image/png")
 
 
+@app.get("/api/boards/{slug}/thumb")
+def thumbnail(slug: str):
+    board(slug)
+    path = store.thumb_path(slug)
+    if not path.exists():
+        path = store.image_path(slug, "top")        # picture boards: their own picture
+    if not path.exists():
+        raise HTTPException(404, "this board has no picture yet")
+    return FileResponse(path, media_type="image/png")
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")

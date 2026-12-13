@@ -74,20 +74,43 @@
             border-radius: 6px; padding: 6px 8px; font: inherit; }
   a { color: #7fb2ff; text-decoration: none; }
   #back { display: block; font-size: 12px; margin-bottom: 6px; }
-  a.board { display: block; padding: 6px 0; }
-  a.board span { display: block; color: #8b949e; font-size: 12px; }
-  .entry { padding: 6px 0; border-bottom: 1px solid #23282d; }
-  .entry:last-child { border-bottom: 0; }
-  .entry a.board { padding: 0; flex: 1; min-width: 0; }
-  .entry .head { display: flex; align-items: flex-start; gap: 8px; }
   a.proj { flex: none; font-size: 12px; padding: 2px 8px; border-radius: 6px; white-space: nowrap;
            background: #252a30; border: 1px solid #3a424a; color: #d8dce0; }
   a.proj:hover { background: #2f363d; }
-  .entry .desc { margin-top: 3px; font-size: 12px; color: #aab2ba; }
   #project { display: block; text-align: center; margin: 0 0 10px; padding: 5px 10px; border-radius: 6px;
              background: #1c3150; border: 1px solid #2f4f7a; color: #cfe0ff; }
   #project:hover { background: #24406a; }
   [hidden] { display: none !important; }
+  /* the board list: a page of its own */
+  body.list { overflow: auto; }
+  body.list #c, body.list #panel, body.list #status, body.list #tip { display: none; }
+  #gallery { max-width: 1400px; margin: 0 auto; padding: 28px 24px 40px; }
+  #gallery header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; margin-bottom: 22px; }
+  #gallery h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: .2px; }
+  #gallery header p { margin: 4px 0 0; color: #8b949e; }
+  #gallery header .grow { flex: 1 1 320px; }
+  #gfilter { flex: 0 1 300px; background: #181b1f; color: inherit; border: 1px solid #3a424a; border-radius: 8px;
+             padding: 8px 12px; font: inherit; }
+  #gallery .notice { margin: 0 0 18px; padding: 10px 14px; border-radius: 8px; background: #3a2420; color: #ffc9bd; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 18px; }
+  .card { display: flex; flex-direction: column; background: #181b1f; border: 1px solid #2c3238; border-radius: 10px;
+          overflow: hidden; transition: border-color .15s, transform .15s; }
+  .card:hover { border-color: #4a6a99; transform: translateY(-2px); }
+  .card > a.open { display: flex; flex-direction: column; flex: 1; color: inherit; }
+  .card .pic { position: relative; aspect-ratio: 4 / 3; background: #101214; display: flex; align-items: center;
+               justify-content: center; border-bottom: 1px solid #23282d; }
+  .card .pic img { position: absolute; inset: 10px; width: calc(100% - 20px); height: calc(100% - 20px); object-fit: contain; }
+  .card .pic.none::after { content: 'no picture yet'; color: #4a5560; font-size: 12px; }
+  .card .body { padding: 10px 14px 12px; flex: 1; }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 600; color: #e6eaee; }
+  .card .meta { margin-top: 3px; font-size: 12px; color: #8b949e; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .card .chip { padding: 0 6px; border-radius: 4px; background: #252a30; color: #c3cad1; }
+  .card .chip.prot { background: #3a2f1c; color: #f0c674; }
+  .card .desc { margin-top: 6px; font-size: 13px; color: #aab2ba; display: -webkit-box; -webkit-line-clamp: 3;
+                -webkit-box-orient: vertical; overflow: hidden; }
+  .card .foot { padding: 0 14px 12px; }
+  .card a.proj { display: inline-block; }
+  #gallery .empty { color: #8b949e; padding: 30px 0; text-align: center; }
   #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     pointer-events: none; }
   #loading > div { background: rgba(23,26,30,.92); border: 1px solid #3a424a; border-radius: 10px;
@@ -130,6 +153,15 @@
 <div id="loading"><div><div class="spin"></div><div id="ltext">Loading…</div>
   <div class="bar" id="lbar" hidden><i></i></div><div class="sub" id="lsub"></div></div></div>
 <div id="tip" hidden></div>
+<div id="gallery" hidden>
+  <header>
+    <div class="grow"><h1>Locator2</h1><p>Pick a board to follow its nets and find its parts.</p></div>
+    <input id="gfilter" type="search" placeholder="Filter boards…" autocomplete="off">
+  </header>
+  <div class="notice" id="gmissing" hidden></div>
+  <div id="grid"></div>
+  <div class="empty" id="gempty" hidden></div>
+</div>
 <script>
 'use strict';
 const THEMES = {
@@ -667,34 +699,59 @@ function showSide() {
 }
 
 function showList(list, missing) {
-  document.getElementById('title').textContent = missing ? 'Board not found' : 'Boards';
-  const box = document.getElementById('layers');
-  if (!list.length) box.textContent = 'No boards have been published yet.';
-  for (const b of list) {
-    const entry = document.createElement('div');
-    entry.className = 'entry';
-    const a = document.createElement('a');
-    a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
-    const s = document.createElement('span');
-    s.textContent = `${b.copper_layers ? b.copper_layers + ' layers' : 'components only'} · ${b.width} × ${b.height} mm`;
-    a.appendChild(s);
-    const head = document.createElement('div');
-    head.className = 'head'; head.appendChild(a);
-    if (/^https?:\/\//i.test(b.url || '')) {
-      const pl = document.createElement('a');
-      pl.className = 'proj'; pl.href = b.url; pl.textContent = 'Project page';
-      pl.target = '_blank'; pl.rel = 'noopener noreferrer';
-      head.appendChild(pl);
-    }
-    entry.appendChild(head);
-    if (b.description) {
-      const d = document.createElement('div');
-      d.className = 'desc'; d.textContent = b.description;
-      entry.appendChild(d);
-    }
-    box.appendChild(entry);
+  document.body.classList.add('list');
+  document.title = 'Locator2';
+  document.getElementById('gallery').hidden = false;
+  if (missing) {
+    const m = document.getElementById('gmissing');
+    m.textContent = `There is no board called “${missing}”. Here are the boards there are.`; m.hidden = false;
   }
-  for (const id of ['flip', 'fit', 'side', 'info', 'sep', 'search', 'csearch', 'themerow', 'compbox']) document.getElementById(id).hidden = true;
+  const grid = document.getElementById('grid'), empty = document.getElementById('gempty');
+  const cards = list.map(b => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const open = document.createElement('a');
+    open.className = 'open'; open.href = '?board=' + encodeURIComponent(b.slug);
+    const pic = document.createElement('div');
+    pic.className = 'pic';
+    const img = new Image();
+    img.loading = 'lazy'; img.alt = ''; img.src = `api/boards/${encodeURIComponent(b.slug)}/thumb`;
+    img.onerror = () => { img.remove(); pic.classList.add('none'); };
+    pic.appendChild(img);
+    const body = document.createElement('div');
+    body.className = 'body';
+    const h = document.createElement('h2'); h.textContent = b.title;
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const chip = (text, cls) => { const c = document.createElement('span'); c.className = 'chip' + (cls ? ' ' + cls : ''); c.textContent = text; meta.appendChild(c); };
+    chip(b.copper_layers ? `${b.copper_layers} layers` : 'components only');
+    if (b.protected) chip('pads only', 'prot');
+    const size = document.createElement('span'); size.textContent = `${b.width} × ${b.height} mm`; meta.appendChild(size);
+    body.append(h, meta);
+    if (b.description) {
+      const d = document.createElement('div'); d.className = 'desc'; d.textContent = b.description; body.appendChild(d);
+    }
+    open.append(pic, body);
+    card.appendChild(open);
+    if (/^https?:\/\//i.test(b.url || '')) {
+      const foot = document.createElement('div'); foot.className = 'foot';
+      const pl = document.createElement('a');
+      pl.className = 'proj'; pl.href = b.url; pl.textContent = 'Project page ↗';
+      pl.target = '_blank'; pl.rel = 'noopener noreferrer';
+      foot.appendChild(pl); card.appendChild(foot);
+    }
+    grid.appendChild(card);
+    return { card, text: `${b.title} ${b.description || ''}`.toLowerCase() };
+  });
+  const filter = document.getElementById('gfilter');
+  const apply = () => {
+    const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    for (const c of cards) { c.card.hidden = !words.every(w => c.text.includes(w)); if (!c.card.hidden) shown++; }
+    empty.hidden = shown > 0;
+    empty.textContent = list.length ? 'No board matches that.' : 'No boards have been published yet.';
+  };
+  filter.addEventListener('input', apply);
+  apply();
 }
 
 const loadingEl = document.getElementById('loading');

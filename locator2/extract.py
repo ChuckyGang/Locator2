@@ -29,7 +29,7 @@ from gerbonara import graphic_objects as go
 from gerbonara import graphic_primitives as gp
 from gerbonara.utils import approximate_arc
 
-from . import kicad, lay6, overrides, picture, pnp
+from . import kicad, lay6, overrides, picture, pnp, thumb
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -558,6 +558,14 @@ def main(src, out, silk_out=None, pads_only=False):
                      and any(all_kept[int(i)].contains(Point(x, y)) for i in pad_tree.query(Point(x, y)))]
 
     allb = shapely.total_bounds(shapely.GeometryCollection([p for _, p in islands]))
+
+    # A small picture for the board list: the outer layers (inner planes would hide everything), published shapes only.
+    shown = ([(layers[li][0], kept[li]) for li in outer] if pads_only
+             else [(name, per_layer[li]) for li, (name, _) in enumerate(layers) if name in ("top", "bottom")])
+    try:
+        thumb.render(shown, allb, Path(out).with_name("thumb.tmp.png"))
+    except Exception as e:          # a missing picture must not fail the board
+        print(f"  thumbnail failed: {e}", file=sys.stderr)
     bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]
 
     outline = list(kc["outline"]) if kc else []

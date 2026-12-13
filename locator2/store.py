@@ -133,6 +133,10 @@ def geometry_path(slug):
     return BOARDS / slug / "geometry.json.gz"
 
 
+def thumb_path(slug):
+    return BOARDS / slug / "thumb.png"
+
+
 def silk_path(slug):
     return BOARDS / slug / "silk.json.gz"
 
@@ -227,6 +231,7 @@ def _process(slug):
     out = geometry_path(slug)
     tmp = out.with_suffix(".tmp.gz")
     silk_tmp = BOARDS / slug / "silk.tmp.gz"
+    thumb_tmp = BOARDS / slug / "thumb.tmp.png"
     try:
         # A protected board gets a pads-only file; the full copper is never written to the public data.
         mode = ["pads-only"] if get_board(slug)["protected"] else []
@@ -237,6 +242,8 @@ def _process(slug):
             raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
         info = json.loads(r.stdout.strip().splitlines()[-1])
         tmp.replace(out)
+        if thumb_tmp.exists():
+            thumb_tmp.replace(thumb_path(slug))
         if silk_tmp.exists():
             silk_tmp.replace(silk_path(slug))
         else:
@@ -249,6 +256,7 @@ def _process(slug):
     except Exception as e:
         tmp.unlink(missing_ok=True)
         silk_tmp.unlink(missing_ok=True)
+        thumb_tmp.unlink(missing_ok=True)
         with db() as con:
             con.execute("UPDATE boards SET status='failed', error=? WHERE slug=?", (str(e)[:500], slug))
 
