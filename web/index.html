@@ -77,7 +77,11 @@
   a.board span { display: block; color: #8b949e; font-size: 12px; }
   .entry { padding: 6px 0; border-bottom: 1px solid #23282d; }
   .entry:last-child { border-bottom: 0; }
-  .entry a.board { padding: 0; }
+  .entry a.board { padding: 0; flex: 1; min-width: 0; }
+  .entry .head { display: flex; align-items: flex-start; gap: 8px; }
+  a.proj { flex: none; font-size: 12px; padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+           background: #252a30; border: 1px solid #3a424a; color: #d8dce0; }
+  a.proj:hover { background: #2f363d; }
   .entry .desc { margin-top: 3px; font-size: 12px; color: #aab2ba; }
   #project { display: block; text-align: center; margin: 0 0 10px; padding: 5px 10px; border-radius: 6px;
              background: #1c3150; border: 1px solid #2f4f7a; color: #cfe0ff; }
@@ -643,7 +647,16 @@ function showList(list, missing) {
     a.href = '?board=' + encodeURIComponent(b.slug); a.textContent = b.title; a.className = 'board';
     const s = document.createElement('span');
     s.textContent = `${b.copper_layers ? b.copper_layers + ' layers' : 'components only'} · ${b.width} × ${b.height} mm`;
-    a.appendChild(s); entry.appendChild(a);
+    a.appendChild(s);
+    const head = document.createElement('div');
+    head.className = 'head'; head.appendChild(a);
+    if (/^https?:\/\//i.test(b.url || '')) {
+      const pl = document.createElement('a');
+      pl.className = 'proj'; pl.href = b.url; pl.textContent = 'Project page';
+      pl.target = '_blank'; pl.rel = 'noopener noreferrer';
+      head.appendChild(pl);
+    }
+    entry.appendChild(head);
     if (b.description) {
       const d = document.createElement('div');
       d.className = 'desc'; d.textContent = b.description;
