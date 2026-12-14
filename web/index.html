@@ -1025,6 +1025,9 @@ async function fetchJSON(url, text) {
   return JSON.parse(new TextDecoder().decode(all));
 }
 
+const KEY = new URLSearchParams(location.search).get('key') || '';       // a secret board's link
+const KEYQ = KEY ? '?key=' + encodeURIComponent(KEY) : '';
+
 async function load() {
   const t0 = performance.now();
   const q = new URLSearchParams(location.search);
@@ -1032,7 +1035,12 @@ async function load() {
   loading('Loading…');
   const list = await (await fetch('api/boards')).json();
   if (!slug && list.length === 1) slug = list[0].slug;
-  const meta = list.find(b => b.slug === slug);
+  // A secret board is not in the list: it opens only with the key from its link.
+  let meta = list.find(b => b.slug === slug);
+  if (!meta && slug && KEY) {
+    const r = await fetch(`api/boards/${encodeURIComponent(slug)}${KEYQ}`);
+    if (r.ok) meta = await r.json();
+  }
   if (!meta) { loadingEl.hidden = true; showList(list, slug); return; }
   document.getElementById('title').textContent = meta.title;
   if (/^https?:\/\//i.test(meta.url || '')) {
@@ -1044,13 +1052,13 @@ async function load() {
     sl.href = meta.schematic; sl.hidden = false; document.getElementById('links').hidden = false;
   }
   const what = `Downloading ${meta.title}…`;
-  board = await fetchJSON(`api/boards/${encodeURIComponent(slug)}/geometry`, what);
+  board = await fetchJSON(`api/boards/${encodeURIComponent(slug)}/geometry${KEYQ}`, what);
   loading('Drawing the board…', meta.copper_layers ? `${meta.copper_layers} copper layers` : '');
   await paint();
   board.name = meta.title; board.copperLayers = meta.copper_layers; board.slug = slug;
   board.renamed = board.renamed || {};
   if (board.silk && board.silk.length) {
-    fetch(`api/boards/${encodeURIComponent(slug)}/silk`).then(r => r.json()).then(data => {
+    fetch(`api/boards/${encodeURIComponent(slug)}/silk${KEYQ}`).then(r => r.json()).then(data => {
       silk = {};
       for (const [name, l] of Object.entries(data))
         silk[name] = { strokes: l.strokes.map(([w, d]) => [w, new Path2D(d)]), fill: new Path2D(l.fills) };
@@ -1064,7 +1072,7 @@ async function load() {
     for (const side of Object.keys(board.images)) {
       pics[side] = new Image();
       pics[side].onload = () => { dirty = true; };
-      pics[side].src = `api/boards/${encodeURIComponent(slug)}/image/${side}`;
+      pics[side].src = `api/boards/${encodeURIComponent(slug)}/image/${side}${KEYQ}`;
     }
   }
   let inner = 0;

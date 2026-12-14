@@ -16,6 +16,7 @@
   <input type="url" name="url" placeholder="Project page link, optional" maxlength="500">
   <input type="text" name="description" placeholder="Short description, optional" maxlength="300" size="40">
   <button class="primary">Upload</button>
+  <div class="muted">New boards start hidden: set them to Secret link or Public in the list.</div>
   <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file adds net names and components. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
 
@@ -23,10 +24,16 @@
 <form class="card row" method="post" action="/boards/import" enctype="multipart/form-data">
   <label class="muted">Board export (.locator2.zip) <input type="file" name="export" accept=".zip" required></label>
   <button class="primary">Import</button>
-  <div class="muted">A board exported from this or another Locator2 site. A full export brings its files, the names given by hand, title, link, description and its Public and Pads-only settings, and is processed here again. A repair export brings pads, holes, silkscreen and names only: it is ready at once, stays pads only for good and cannot be reprocessed; its names can still be edited.</div>
+  <div class="muted">Imported boards start hidden too.</div>
+  <div class="muted">A board exported from this or another Locator2 site. A full export brings its files, the names given by hand, title, link, description and its Pads-only setting, and is processed here again. A repair export brings pads, holes, silkscreen and names only: it is ready at once, stays pads only for good and cannot be reprocessed; its names can still be edited.</div>
 </form>
 
 <h2>Boards</h2>
+<form class="row" method="post" action="/settings/address" style="margin-bottom:10px">
+  <span class="muted">Public site address, for secret links:</span>
+  <input type="url" name="address" value="{{ public_address }}" placeholder="https://boards.example.org" maxlength="500" size="34">
+  <button>Save</button>
+</form>
 <div class="card">
 {% if boards %}
 <table>
@@ -87,9 +94,23 @@
       {% endif %}
       {% endif %}</td>
     <td>
-      <form method="post" action="/boards/{{ b.slug }}/toggle">
-        <button>{{ 'Public' if b.public else 'Hidden' }}</button>
+      <form method="post" action="/boards/{{ b.slug }}/visibility">
+        <select name="visibility" onchange="this.form.submit()"
+                title="Hidden: admin only. Secret link: not listed; only people with the link can open it. Public: listed for everyone.">
+          <option value="0"{% if b.public == 0 %} selected{% endif %}>Hidden</option>
+          <option value="2"{% if b.public == 2 %} selected{% endif %}>Secret link</option>
+          <option value="1"{% if b.public == 1 %} selected{% endif %}>Public</option>
+        </select>
       </form>
+      {% if b.share_link %}
+      <div class="share">
+        <input type="text" readonly value="{{ b.share_link }}" onclick="this.select()" title="{{ b.share_link }}">
+        <button type="button" onclick="const i = this.parentNode.querySelector('input'); i.select();
+          document.execCommand('copy'); this.textContent = 'Copied'">Copy</button>
+        <form method="post" action="/boards/{{ b.slug }}/newkey"
+              onsubmit="return confirm('Make a new link? The old link stops working.')"><button title="Make a new link; the old one stops working">New link</button></form>
+      </div>
+      {% endif %}
     </td>
     <td>
       {% if b.sealed %}
@@ -100,7 +121,7 @@
       </form>
       {% endif %}
     </td>
-    <td>
+    <td class="actions">
       {% if not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/reprocess"><button>Reprocess</button></form>
       <form method="get" action="/boards/{{ b.slug }}/export"

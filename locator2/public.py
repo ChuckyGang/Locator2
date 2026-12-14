@@ -33,16 +33,25 @@ async def revalidate(request, call_next):
     # reprocessed board or an updated viewer shows up straight away.
     response = await call_next(request)
     response.headers.setdefault("Cache-Control", "no-cache")
+    # A secret board's key is in the page address: never send it to other sites as a referrer.
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 
 
-def summary(b):
+def summary(b, key=""):
     return {"slug": b["slug"], "title": b["title"], "nets": b["nets"], "holes": b["holes"],
             "layers": json.loads(b["layers"] or "[]"), "width": b["width"], "height": b["height"],
             "protected": bool(b["protected"]), "url": b["url"] or "", "description": b["description"] or "",
             # the real stack-up, also for protected boards that publish only two layers
             "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]")),
-            "schematic": store.schematic_link(b)}
+            "schematic": schematic_url(b, key)}
+
+
+def schematic_url(b, key=""):
+    link = store.schematic_link(b)
+    if key and link.startswith("api/"):
+        link += "?key=" + key
+    return link
 
 
 @app.get("/api/boards")
@@ -51,22 +60,22 @@ def boards():
 
 
 @app.get("/api/boards/{slug}")
-def board(slug: str):
+def board(slug: str, key: str = ""):
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
-    if not b or not b["public"] or b["status"] != "ready":
+    if not b or b["status"] != "ready" or not store.can_see(b, key):
         raise HTTPException(404, "no such board")
-    return summary(b)
+    return summary(b, key if b["public"] == store.SECRET else "")
 
 
 @app.get("/api/boards/{slug}/geometry")
-def geometry(slug: str):
-    board(slug)
+def geometry(slug: str, key: str = ""):
+    board(slug, key)
     return gzip_response(store.geometry_path(slug))
 
 
 @app.get("/api/boards/{slug}/silk")
-def silk(slug: str):
-    board(slug)
+def silk(slug: str, key: str = ""):
+    board(slug, key)
     path = store.silk_path(slug)
     if not path.exists():
         raise HTTPException(404, "this board has no silkscreen")
@@ -74,8 +83,8 @@ def silk(slug: str):
 
 
 @app.get("/api/boards/{slug}/image/{side}")
-def image(slug: str, side: str):
-    board(slug)
+def image(slug: str, side: str, key: str = ""):
+    board(slug, key)
     path = store.image_path(slug, side) if side in ("top", "bottom") else None
     if path is None or not path.exists():
         raise HTTPException(404, "this board has no such picture")
@@ -83,8 +92,8 @@ def image(slug: str, side: str):
 
 
 @app.get("/api/boards/{slug}/thumb")
-def thumbnail(slug: str):
-    board(slug)
+def thumbnail(slug: str, key: str = ""):
+    board(slug, key)
     path = store.picture_file(slug) or store.thumb_path(slug)       # a picture given by hand comes first
     if not path.exists():
         path = store.image_path(slug, "top")        # picture boards: their own picture
@@ -95,8 +104,8 @@ def thumbnail(slug: str):
 
 
 @app.get("/api/boards/{slug}/schematic")
-def schematic(slug: str):
-    b = board(slug)
+def schematic(slug: str, key: str = ""):
+    board(slug, key)
     path = store.schematic_file(slug)
     if path is None:
         raise HTTPException(404, "this board has no schematic file")

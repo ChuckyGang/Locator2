@@ -60,12 +60,28 @@ def index(request: Request, msg: str = ""):
     if not logged_in(request):
         return redirect("/login")
     boards = store.list_boards()
+    address = store.get_setting("public_address") or ""
     for b in boards:
         b["layer_list"] = ", ".join(json.loads(b["layers"] or "[]"))
         b["has_picture"] = store.picture_file(b["slug"]) is not None
         b["schematic_file"] = store.schematic_file(b["slug"]) is not None
+        if b["public"] == store.SECRET and b["share_key"]:
+            b["share_link"] = f"{address}/?board={b['slug']}&key={b['share_key']}"
     return templates.TemplateResponse(request, "boards.html", {
-        "boards": boards, "msg": msg, "busy": any(b["status"] == "processing" for b in boards)})
+        "boards": boards, "msg": msg, "busy": any(b["status"] == "processing" for b in boards),
+        "public_address": address})
+
+
+@app.post("/settings/address")
+def set_address(request: Request, address: str = Form("")):
+    """The public site's address, only used to show secret boards' links in full."""
+    if not logged_in(request):
+        return redirect("/login")
+    address = address.strip()
+    if address and not store.clean_url(address):
+        return redirect("/?msg=The public site address must start with http:// or https://")
+    store.set_setting("public_address", store.clean_url(address).rstrip("/"))
+    return redirect("/")
 
 
 @app.post("/boards")
@@ -295,7 +311,7 @@ def import_names(request: Request, slug: str, names: UploadFile = File(...)):
 
 
 @app.post("/boards/{slug}/{action}")
-def board_action(request: Request, slug: str, action: str, title: str = Form(""),
+def board_action(request: Request, slug: str, action: str, title: str = Form(""), visibility: str = Form(""),
                  url: str = Form(""), description: str = Form(""), schematic_url: str = Form("")):
     if not logged_in(request):
         return redirect("/login")
@@ -315,8 +331,10 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
             # hide the board while the new file is made, so the old copper is not served meanwhile
             store.update_board(slug, protected=not b["protected"])
             store.start_processing(slug)
-        elif action == "toggle":
-            store.update_board(slug, public=not b["public"])
+        elif action == "visibility" and visibility in ("0", "1", "2"):
+            store.update_board(slug, public=int(visibility))
+        elif action == "newkey" and b["public"] == store.SECRET:
+            store.new_share_key(slug)
         elif action == "rename" and title.strip():
             store.update_board(slug, title=title.strip()[:120])
         elif action == "details":

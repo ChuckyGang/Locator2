@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS boards (
     title    TEXT NOT NULL,
     status   TEXT NOT NULL,              -- processing | ready | failed
     error    TEXT,
-    public   INTEGER NOT NULL DEFAULT 1,
+    public   INTEGER NOT NULL DEFAULT 0,  -- 0 hidden, 1 public, 2 secret: only with its share_key
     nets     INTEGER,
     holes    INTEGER,
     layers   TEXT,                       -- JSON list of layer names
@@ -50,7 +50,8 @@ ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  "url": "TEXT", "description": "TEXT",
                  # imported from a repair export: published data only, no source files, cannot be reprocessed
                  "sealed": "INTEGER NOT NULL DEFAULT 0",
-                 "schematic_url": "TEXT", "schematic_name": "TEXT"}
+                 "schematic_url": "TEXT", "schematic_name": "TEXT",
+                 "share_key": "TEXT"}          # the key in a secret board's link
 
 
 def clean_url(url):
@@ -326,7 +327,8 @@ def create_board(title, fileobj, lay6_file=None, protected=False, url="", descri
         shutil.rmtree(BOARDS / slug, ignore_errors=True)
         raise
     with db() as con:
-        con.execute("INSERT INTO boards(slug,title,status,created,protected,url,description) VALUES(?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO boards(slug,title,status,created,protected,public,url,description) "
+                    "VALUES(?,?,?,?,?,0,?,?)",
                     (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
                      1 if protected else 0, clean_url(url), clean_description(description)))
     start_processing(slug)
@@ -351,7 +353,7 @@ def export_board(slug, fileobj):
     manifest = {"format": EXPORT_FORMAT, "version": 1, "kind": "source",
                 "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
-                "protected": bool(b["protected"]), "public": bool(b["public"])}
+                "protected": bool(b["protected"]), "public": b["public"] == 1}
     with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         _export_given(slug, z, manifest)
         z.writestr(MANIFEST, json.dumps(manifest, indent=1))
@@ -403,7 +405,7 @@ def import_board(fileobj):
             con.execute("INSERT INTO boards(slug,title,status,created,protected,public,url,description) "
                         "VALUES(?,?,?,?,?,?,?,?)",
                         (slug, title, "processing", datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                         1 if manifest.get("protected") else 0, 0 if manifest.get("public") is False else 1,
+                         1 if manifest.get("protected") else 0, 0,
                          clean_url(manifest.get("url")), clean_description(manifest.get("description"))))
         _import_given(slug, z, manifest)
     start_processing(slug)
@@ -471,7 +473,7 @@ def export_repair(slug, fileobj):
         manifest = {"format": EXPORT_FORMAT, "version": 1, "kind": "repair",
                     "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "title": b["title"], "url": b["url"] or "", "description": b["description"] or "",
-                    "public": bool(b["public"]), "copper_layers": b["copper_layers"] or 0}
+                    "public": b["public"] == 1, "copper_layers": b["copper_layers"] or 0}
         with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             _export_given(slug, z, manifest)
             z.writestr(MANIFEST, json.dumps(manifest, indent=1))
@@ -522,7 +524,7 @@ def import_repair(z, manifest, title):
                     "nets,holes,layers,width,height,named,components,copper_layers,note) "
                     "VALUES(?,?,'ready',?,1,1,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (slug, title, datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     0 if manifest.get("public") is False else 1,
+                     0,
                      clean_url(manifest.get("url")), clean_description(manifest.get("description")),
                      int(data.get("nets") or 0), len(data.get("holes") or []),
                      json.dumps([str(l.get("name", "")) for l in data["layers"] if isinstance(l, dict)]),
@@ -591,7 +593,28 @@ def update_board(slug, title=None, public=None, protected=None, url=None, descri
         if title:
             con.execute("UPDATE boards SET title=? WHERE slug=?", (title, slug))
         if public is not None:
-            con.execute("UPDATE boards SET public=? WHERE slug=?", (1 if public else 0, slug))
+            public = public if public in (0, 1, 2) else 0
+            con.execute("UPDATE boards SET public=? WHERE slug=?", (public, slug))
+            if public == SECRET:
+                con.execute("UPDATE boards SET share_key=? WHERE slug=? AND share_key IS NULL",
+                            (secrets.token_urlsafe(16), slug))
+
+
+SECRET = 2
+
+
+def new_share_key(slug):
+    """A new key for a secret board's link; links with the old key stop working."""
+    with db() as con:
+        con.execute("UPDATE boards SET share_key=? WHERE slug=?", (secrets.token_urlsafe(16), slug))
+
+
+def can_see(b, key=""):
+    """Public boards for everyone, secret boards only with the key from their link."""
+    if b["public"] == 1:
+        return True
+    return b["public"] == SECRET and bool(b["share_key"]) and bool(key) and \
+        hmac.compare_digest(str(key).encode(), b["share_key"].encode())
 
 
 def recover_interrupted():
