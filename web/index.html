@@ -169,7 +169,7 @@
   <div id="modebar" hidden>Click picks <span class="seg" id="clickmode"><button data-m="net">Nets</button><button data-m="part">Parts</button><button data-m="tick" title="Click a part to tick it off as populated, click again to undo">Tick off</button></span></div>
   <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
   <datalist id="netlist"></datalist>
-  <label id="multirow" hidden title="Each click adds a net in a colour of its own; click a lit net again to drop it."><input type="checkbox" id="multi">Multiclick <span class="dim">(light several nets)</span></label>
+  <label id="multirow" hidden title="Each click adds a net in a colour of its own; click a lit net again to drop it. Ctrl+click does the same with the box off."><input type="checkbox" id="multi">Multiclick <span class="dim">(or Ctrl+click)</span></label>
   <input id="csearch" list="complistdl" placeholder="Find component, e.g. D191…" autocomplete="off" hidden>
   <datalist id="complistdl"></datalist>
   <div id="info">Click a pad, hole or trace.</div>
@@ -276,7 +276,7 @@ let view = { s: 1, tx: 0, ty: 0, flip: false, rot: 0 };     // rot: quarter turn
 // sel: a Set of every highlighted net id, or null. selGroups: what is highlighted, each in its own colour:
 // { ids, label, ci (colour index), color, paths[], planes[], holes, rings, nh, per }
 let sel = null, selGroups = [], dirty = true;
-let multiOn = false;      // Multiclick: a click adds a net instead of replacing
+let multiOn = false;      // Multiclick: a click adds a net instead of replacing (Ctrl/Cmd+click does that too)
 let hiPal = [];           // highlight colours for the theme and layer colours in use, best first
 let compSel = null, compFocus = null, openCat = null, cats = [];   // component locator state
 const ADMIN = document.documentElement.dataset.admin === '1';     // served by the admin site: names can be edited
@@ -883,12 +883,12 @@ cv.addEventListener('pointerdown', hideTip);
 
 function up(e) {
   if (!ptrs.delete(e.pointerId)) return;
-  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') boardClick(e.clientX, e.clientY);
+  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') boardClick(e.clientX, e.clientY, e.ctrlKey || e.metaKey);
 }
-function boardClick(px, py) {
+function boardClick(px, py, adding) {
   if (clickMode === 'net') {
     const n = pick(px, py);
-    if (multiOn) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
+    if (multiOn || adding) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
     return selectNet(n);
   }
   const c = compUnder(...toBoard(px, py));
