@@ -16,12 +16,17 @@ else does this pin go?", but it works for any board you have Gerbers for.
   each board's project page and schematics.
 - Click any copper: the whole net lights up on all layers, with its name and
   the parts on it. Search nets by name.
+- Ctrl+click (or tick "Clicks add nets" on a touch screen) to light several
+  nets at once, each in a colour of its own, with the parts that sit on more
+  than one of them. The colours are chosen so they never match the copper
+  under them.
 - Zoom in far enough and the net name is written in every pad.
 - Find components by name (`U107`, `D191`), or browse them by kind. The count
   shows how many sit on the side you are looking at.
 - Flip the board to see the bottom, switch layers and silkscreen on and off,
   pick a colour theme. Links can point straight at a net or a part
-  (`?board=a3000#net=12`, `#comp=U107`, `#name=_RESET`).
+  (`?board=a3000#net=12`, several nets `#net=12;40`, `#comp=U107`,
+  `#name=_RESET`).
 
 **In the admin site**
 

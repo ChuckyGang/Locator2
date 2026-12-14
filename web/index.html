@@ -82,6 +82,13 @@
   #info .warn { color: #e0934d; font-size: 12px; }
   #info .parts { margin-top: 6px; font-size: 12px; line-height: 1.7; max-height: 30vh; overflow: auto; }
   #info .parts span[title] { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; }
+  #panel #multirow { margin-top: 6px; font-size: 13px; color: #aab2ba; }
+  #multirow .dim { color: #6c757d; font-size: 12px; }
+  .hrow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+  .hsw { width: 12px; height: 12px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
+  .hname { color: #e6eaee; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hrow button.x { margin-left: auto; padding: 0 7px; font-size: 13px; line-height: 18px; }
+  #info button.clr { margin-top: 8px; padding: 3px 8px; font-size: 12px; }
   #search, #csearch { width: 100%; margin-top: 10px; background: #101214; color: inherit; border: 1px solid #3a424a;
             border-radius: 6px; padding: 6px 8px; font: inherit; }
   a { color: #7fb2ff; text-decoration: none; }
@@ -159,6 +166,7 @@
   <div id="modebar" hidden>Click picks <span class="seg" id="clickmode"><button data-m="net">Nets</button><button data-m="part">Parts</button><button data-m="tick" title="Click a part to tick it off as populated, click again to undo">Tick off</button></span></div>
   <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
   <datalist id="netlist"></datalist>
+  <label id="multirow" hidden title="Each click adds a net in a colour of its own; click a lit net again to drop it. Ctrl or Shift + click does the same without this."><input type="checkbox" id="multi">Clicks add nets <span class="dim">(or Ctrl+click)</span></label>
   <input id="csearch" list="complistdl" placeholder="Find component, e.g. D191…" autocomplete="off" hidden>
   <datalist id="complistdl"></datalist>
   <div id="info">Click a pad, hole or trace.</div>
@@ -221,15 +229,52 @@ function applyTheme() {
   theme = THEMES[themeName];
   document.body.style.background = theme.bg;
   for (const L of layers) { L.color = themeColor(L); if (L.swatch) L.swatch.value = L.color; }
+  buildHiPalette();
+  if (selGroups.length) showSel();      // recolour what is highlighted
   dirty = true;
+}
+// Colours for highlighted nets. Each must stand out from the copper it is drawn over: never the same hue
+// as a copper layer (no green on green), and far enough from the background in brightness.
+const HI_DARK = ['#ffe14d', '#ff4fd8', '#39e6ff', '#ff8a2a', '#9dff3a', '#b38cff', '#ffffff', '#ff5c5c', '#5c9dff'];
+const HI_LIGHT = ['#e6007a', '#0066cc', '#d35400', '#7b2cbf', '#00875a', '#111111', '#a07800', '#c0392b'];
+const rgbOf = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+const lin = h => rgbOf(h).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+function lch(h) {             // OKLCH hue (degrees) and chroma: hue spacing as the eye sees it, unlike HSL in the greens
+  const [r, g, b] = lin(h);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  return [(Math.atan2(B, A) * 180 / Math.PI + 360) % 360, Math.hypot(A, B)];
+}
+const GREY = 0.04;            // chroma below this: no hue worth speaking of
+const lum = h => { const [r, g, b] = lin(h); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+function buildHiPalette() {
+  const hueGap = (a, b) => { const [h1, c1] = lch(a), [h2, c2] = lch(b), d = Math.abs(h1 - h2);
+    return c1 < GREY || c2 < GREY ? (c1 < GREY && c2 < GREY ? 0 : 180) : Math.min(d, 360 - d); };
+  const cands = [theme.hi, ...(lum(theme.bg) > 0.4 ? HI_LIGHT : HI_DARK).filter(c => hueGap(c, theme.hi) >= 20)];   // no two near-same yellows
+  // the outer layers set the board's look; inner ones lie underneath, dimmed
+  const copper = layers.filter(L => L.name === 'top' || L.name === 'bottom' || layers.length < 3)
+    .map(L => L.color).filter(c => lch(c)[1] >= GREY);
+  const apart = c => {          // how far, in hue, from the nearest coloured copper layer
+    if (contrast(c, theme.bg) < 3) return -1;
+    return Math.min(180, ...copper.map(c2 => hueGap(c, c2)));   // white or black: 180, no hue to clash
+  };
+  const scored = cands.map(c => [c, apart(c)]);
+  const ok = ([c, d]) => d >= (c === theme.hi ? 20 : 35);    // the theme's own colour stays first unless it truly clashes
+  hiPal = [...scored.filter(ok), ...scored.filter(x => !ok(x)).sort((a, b) => b[1] - a[1])].map(([c]) => c);
 }
 
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const info = document.getElementById('info'), statusEl = document.getElementById('status');
 let board = null, layers = [], holesPath = null, outlinePath = null;
 let view = { s: 1, tx: 0, ty: 0, flip: false, rot: 0 };     // rot: quarter turns clockwise, in degrees
-let sel = null, selPaths = [], selPlanes = [], selHoles = null, dirty = true;
-let selRings = null;      // protected boards: ring each highlighted pad so it can be found when zoomed out
+// sel: a Set of every highlighted net id, or null. selGroups: what is highlighted, each in its own colour:
+// { ids, label, ci (colour index), color, paths[], planes[], holes, rings, nh, per }
+let sel = null, selGroups = [], dirty = true;
+let multiOn = false;      // a click adds a net instead of replacing (Ctrl/Shift+click does that too)
+let hiPal = [];           // highlight colours for the theme and layer colours in use, best first
 let compSel = null, compFocus = null, openCat = null, cats = [];   // component locator state
 const ADMIN = document.documentElement.dataset.admin === '1';     // served by the admin site: names can be edited
 let pics = null;            // picture boards: { top: Image, bottom: Image }, no copper at all
@@ -312,25 +357,31 @@ function draw() {
     ctx.fill(side.fill);
   }
   if (sel) {
-    ctx.fillStyle = theme.hi;
     ctx.globalAlpha = 0.16;     // planes and pours: a tint only, their pads are lit instead
-    for (const L of order) if (L.on && selPlanes[L.i]) ctx.fill(selPlanes[L.i], 'evenodd');
+    for (const g of selGroups) {
+      ctx.fillStyle = g.color;
+      for (const L of order) if (L.on && g.planes[L.i]) ctx.fill(g.planes[L.i], 'evenodd');
+    }
     ctx.globalAlpha = 1;
-    for (const L of order) if (L.on && selPaths[L.i]) ctx.fill(selPaths[L.i], 'evenodd');
+    for (const L of order) for (const g of selGroups) if (L.on && g.paths[L.i]) {
+      ctx.fillStyle = g.color; ctx.fill(g.paths[L.i], 'evenodd');
+    }
   }
   ctx.globalAlpha = 1;
   ctx.fillStyle = theme.bg;
   ctx.fill(holesPath);
-  if (sel && selRings) {
-    ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
+  if (sel) {
+    ctx.lineWidth = 1.5 / view.s;
     const r = 7 / view.s;
-    ctx.beginPath();
-    for (const [x, y, half] of selRings) if (half < r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 7); }
-    ctx.stroke();
-  }
-  if (sel && selHoles) {
-    ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
-    ctx.stroke(selHoles);
+    for (const g of selGroups) {
+      ctx.strokeStyle = g.color;
+      if (g.rings) {            // protected boards: ring each highlighted pad so it can be found when zoomed out
+        ctx.beginPath();
+        for (const [x, y, half] of g.rings) if (half < r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 7); }
+        ctx.stroke();
+      }
+      ctx.stroke(g.holes);
+    }
   }
   const sideKey = view.flip ? 'b' : 't';
   if (clickMode === 'tick' && !hideDone) {      // ticking off: show what is done already
@@ -388,64 +439,104 @@ function drawPadNames(order) {
 }
 function loop() { if (flashOn && compSel) dirty = true; draw(); requestAnimationFrame(loop); }
 
-const idleText = () => board && board.images ? 'Pick a kind of part below, or search for one by name.' : board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace.';
-// sel is a Set of net ids, or null
-function selectNets(ids, label) {
-  ids = ids.filter(n => n > 0);
-  selPaths = []; selPlanes = []; selHoles = null; selRings = null;
-  // keep the search box in step with what is selected
-  if (ids.length || !label)      // a failed search keeps what was typed
-    document.getElementById('search').value =
-      ids.length === 1 ? (board.names[ids[0]] || '') : (ids.length ? label || '' : '');
-  if (!ids.length) {
-    sel = null; info.textContent = label || idleText();
-    history.replaceState(null, '', location.pathname + location.search); dirty = true; return;
-  }
-  sel = new Set(ids);
-  if (compSel) selectComps(null);       // a highlighted net replaces located parts
-  const per = [];
+const idleText = () => board && board.images ? 'Pick a kind of part below, or search for one by name.' : board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace. Ctrl+click adds more nets.';
+// One highlighted thing: a net, or all the nets that share a name (label). Its outlines are built here.
+function netGroup(ids, label) {
+  const want = new Set(ids), g = { ids, label, paths: [], planes: [], holes: new Path2D(), rings: null, nh: 0, per: [] };
   for (const L of layers) {
     const p = new Path2D(), big = new Path2D(); let k = 0, kb = 0;
-    for (const isl of L.islands) if (sel.has(isl.n)) {
+    for (const isl of L.islands) if (want.has(isl.n)) {
       if (isl.plane) { big.addPath(isl.path); kb++; if (isl.pads) { p.addPath(isl.pads); k++; } }
       else { p.addPath(isl.path); k++; }
     }
-    selPaths[L.i] = k ? p : null; selPlanes[L.i] = kb ? big : null;
+    g.paths[L.i] = k ? p : null; g.planes[L.i] = kb ? big : null;
     if (board.protected && L.on) {
-      selRings = selRings || [];
-      for (const isl of L.islands) if (sel.has(isl.n))
-        selRings.push([(isl.b[0] + isl.b[2]) / 2, (isl.b[1] + isl.b[3]) / 2, Math.max(isl.b[2] - isl.b[0], isl.b[3] - isl.b[1]) / 2]);
+      g.rings = g.rings || [];
+      for (const isl of L.islands) if (want.has(isl.n))
+        g.rings.push([(isl.b[0] + isl.b[2]) / 2, (isl.b[1] + isl.b[3]) / 2, Math.max(isl.b[2] - isl.b[0], isl.b[3] - isl.b[1]) / 2]);
     }
-    if (k || kb) per.push(L.name);
+    if (k || kb) g.per.push(L.name);
   }
-  selHoles = new Path2D(); let nh = 0;
-  for (const [x, y, d, hn] of board.holes) if (sel.has(hn)) {
-    selHoles.moveTo(x + d / 2, y); selHoles.arc(x, y, d / 2, 0, 7); nh++;
+  for (const [x, y, d, hn] of board.holes) if (want.has(hn)) {
+    g.holes.moveTo(x + d / 2, y); g.holes.arc(x, y, d / 2, 0, 7); g.nh++;
   }
-  let html;
-  if (ids.length === 1) {
-    const n = ids[0], name = board.names[n], alts = board.alts[n];
-    html = name ? `<b>${esc(name)}</b> <span class="dim">net #${n}</span>` : `Net <b>#${n}</b> <span class="dim">unnamed</span>`;
-    if (alts) html += `<br><span class="warn">also labelled: ${alts.map(esc).join(', ')}</span>`;
-  } else {
-    html = `<b>${esc(label)}</b> <span class="dim">${ids.length} separate nets</span>`;
-  }
-  html += board.protected ? `<br>${selRings ? selRings.length : 0} pads on the shown layers`
-                          : `<br>${nh} holes · ${per.join(', ')}`;
-  const parts = [...new Set(ids.flatMap(n => board.parts[n] || []))];
-  if (parts.length) {
-    const shown = parts.slice(0, 60).map(c => {
-      const v = board.compValue[c];
-      return `<span title="${esc(v || '')}">${esc(c)}</span>`;
-    });
-    html += `<div class="parts">${shown.join(' ')}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
-  }
-  info.innerHTML = html;
-  if (ADMIN && ids.length === 1) netEditor(ids[0]);
-  history.replaceState(null, '', '#net=' + ids.join(','));
-  dirty = true;
+  return g;
+}
+const groupName = g => g.ids.length === 1 ? board.names[g.ids[0]] || `net #${g.ids[0]}` : g.label || `${g.ids.length} nets`;
+const partChips = list => list.map(c => `<span title="${esc(board.compValue[c] || '')}">${esc(c)}</span>`).join(' ');
+// Highlight only these nets (one group), or nothing. label: the name searched for; with no ids, a message.
+function selectNets(ids, label) {
+  ids = ids.filter(n => n > 0);
+  selGroups = ids.length ? [netGroup(ids, label)] : [];
+  showSel(ids.length ? null : label, !ids.length && !!label);      // a failed search keeps what was typed
 }
 function selectNet(n) { selectNets([n]); }
+// Add nets to what is highlighted, in a colour of their own, or take them away again if they are lit already.
+function toggleNets(ids, label) {
+  ids = ids.filter(n => n > 0);
+  if (!ids.length) return;
+  const i = selGroups.findIndex(g => ids.some(n => g.ids.includes(n)));
+  if (i >= 0) selGroups.splice(i, 1); else selGroups.push(netGroup(ids, label));
+  showSel();
+}
+function addNets(ids, label) {
+  if (!selGroups.some(g => ids.every(n => g.ids.includes(n)))) selGroups.push(netGroup(ids, label));
+  showSel();
+}
+// Show what selGroups holds: colours, the info box, the search box and the link.
+function showSel(note, keepSearch) {
+  const taken = new Set(selGroups.map(g => g.ci).filter(c => c !== undefined));
+  for (const g of selGroups) if (g.ci === undefined) { let c = 0; while (taken.has(c)) c++; g.ci = c; taken.add(c); }
+  for (const g of selGroups) g.color = hiPal[g.ci % hiPal.length] || theme.hi;   // a net keeps its colour while others come and go
+  if (!keepSearch) {
+    const g = selGroups.length === 1 && selGroups[0];
+    document.getElementById('search').value = !g ? '' : g.ids.length === 1 ? board.names[g.ids[0]] || '' : g.label || '';
+  }
+  dirty = true;
+  if (!selGroups.length) {
+    sel = null; info.textContent = note || idleText();
+    history.replaceState(null, '', location.pathname + location.search); return;
+  }
+  sel = new Set(selGroups.flatMap(g => g.ids));
+  if (compSel) selectComps(null);       // a highlighted net replaces located parts
+  let html;
+  if (selGroups.length === 1) {
+    const g = selGroups[0], ids = g.ids;
+    if (ids.length === 1) {
+      const n = ids[0], name = board.names[n], alts = board.alts[n];
+      html = name ? `<b>${esc(name)}</b> <span class="dim">net #${n}</span>` : `Net <b>#${n}</b> <span class="dim">unnamed</span>`;
+      if (alts) html += `<br><span class="warn">also labelled: ${alts.map(esc).join(', ')}</span>`;
+    } else {
+      html = `<b>${esc(g.label)}</b> <span class="dim">${ids.length} separate nets</span>`;
+    }
+    html += board.protected ? `<br>${g.rings ? g.rings.length : 0} pads on the shown layers`
+                            : `<br>${g.nh} holes · ${g.per.join(', ')}`;
+    const parts = [...new Set(ids.flatMap(n => board.parts[n] || []))];
+    if (parts.length)
+      html += `<div class="parts">${partChips(parts.slice(0, 60))}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
+  } else {
+    html = selGroups.map((g, i) => `<div class="hrow"><i class="hsw" style="background:${g.color}"></i>` +
+      `<span class="hname">${esc(groupName(g))}</span><span class="dim">${g.ids.length > 1 ? g.ids.length + ' nets' : board.names[g.ids[0]] ? '#' + g.ids[0] : ''}</span>` +
+      `<button class="x" data-g="${i}" title="Stop highlighting this net">×</button></div>`).join('');
+    // the parts that sit on more than one of the lit nets: what connects them
+    const count = new Map();
+    for (const g of selGroups) for (const c of new Set(g.ids.flatMap(n => board.parts[n] || []))) count.set(c, (count.get(c) || 0) + 1);
+    const shared = [...count].filter(([, k]) => k > 1).map(([c]) => c).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    html += shared.length ? `<div class="dim" style="margin-top:6px">On more than one of these nets:</div><div class="parts">${partChips(shared.slice(0, 60))}` +
+      `${shared.length > 60 ? ` <span class="dim">+${shared.length - 60} more</span>` : ''}</div>`
+      : board.components.length ? `<div class="dim" style="margin-top:6px">No part sits on more than one of these nets.</div>` : '';
+    html += `<button class="clr">Clear all</button>`;
+  }
+  if (note) html += `<div class="warn">${esc(note)}</div>`;
+  info.innerHTML = html;
+  if (ADMIN && selGroups.length === 1 && selGroups[0].ids.length === 1) netEditor(selGroups[0].ids[0]);
+  history.replaceState(null, '', '#net=' + selGroups.map(g => g.ids.join(',')).join(';'));
+}
+info.addEventListener('click', e => {
+  const x = e.target.closest('button.x');
+  if (x) { selGroups.splice(+x.dataset.g, 1); showSel(); }
+  else if (e.target.closest('button.clr')) selectNets([]);
+});
 
 // ---- admin: names given by hand ----
 async function saveName(edit) {
@@ -537,9 +628,12 @@ function searchName(text) {
   const q = text.trim().toLowerCase();
   if (!q) return selectNets([]);
   const ids = Object.keys(board.names).filter(n => board.names[n].toLowerCase() === q).map(Number);
-  if (ids.length) return selectNets(ids, text.trim());
-  if (/^#?\d+$/.test(q)) return selectNets([+q.replace('#', '')]);
-  selectNets([], `No net is named “${text.trim()}”.`);
+  const put = (ids, label) => multiOn && selGroups.length ? addNets(ids, label) : selectNets(ids, label);
+  if (ids.length) return put(ids, text.trim());
+  if (/^#?\d+$/.test(q)) return put([+q.replace('#', '')]);
+  const msg = `No net is named “${text.trim()}”.`;
+  if (multiOn && selGroups.length) return showSel(msg, true);      // adding nets: keep what is lit
+  selectNets([], msg);
 }
 
 // ---- component locator ----
@@ -785,10 +879,14 @@ cv.addEventListener('pointerdown', hideTip);
 
 function up(e) {
   if (!ptrs.delete(e.pointerId)) return;
-  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') boardClick(e.clientX, e.clientY);
+  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') boardClick(e.clientX, e.clientY, e.ctrlKey || e.metaKey || e.shiftKey);
 }
-function boardClick(px, py) {
-  if (clickMode === 'net') return selectNet(pick(px, py));
+function boardClick(px, py, adding) {
+  if (clickMode === 'net') {
+    const n = pick(px, py);
+    if (adding || multiOn) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
+    return selectNet(n);
+  }
   const c = compUnder(...toBoard(px, py));
   if (!c) return;
   if (clickMode === 'tick') { setDone(c, !isDone(c)); hoverQueued || showTip(); return; }
@@ -1048,12 +1146,22 @@ async function load() {
     refreshNetList();
     box.addEventListener('change', () => searchName(box.value));
     box.addEventListener('keydown', e => { if (e.key === 'Enter') searchName(box.value); e.stopPropagation(); });
+    const multi = document.getElementById('multi');
+    document.getElementById('multirow').hidden = !!board.images;      // picture boards have no nets
+    multi.onchange = () => { multiOn = multi.checked; };
   }
   view.rot = store.get('rot.' + slug, 0);
   resize(); fit();
   if (q.get('side') === 'bottom') document.getElementById('flip').click();    // ?side=bottom in a link
   info.textContent = idleText();
-  const m = /net=([\d,]+)/.exec(location.hash); if (m) selectNets(m[1].split(',').map(Number));
+  const m = /net=([\d,;]+)/.exec(location.hash);       // #net=12,13;40: nets 12 and 13 in one colour, 40 in another
+  if (m) {
+    for (const part of m[1].split(';')) {
+      const ids = part.split(',').map(Number).filter(n => n > 0);
+      if (ids.length) selGroups.push(netGroup(ids, ids.length > 1 ? board.names[ids[0]] : undefined));
+    }
+    showSel();
+  }
   const cm = /comp=([^&]+)/.exec(location.hash);
   if (cm && board.components.length) { document.getElementById('csearch').value = decodeURIComponent(cm[1]); searchComp(decodeURIComponent(cm[1])); }
   const nm = /name=([^&]+)/.exec(location.hash); if (nm) searchName(decodeURIComponent(nm[1]));
