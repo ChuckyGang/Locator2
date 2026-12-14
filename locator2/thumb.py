@@ -1,4 +1,4 @@
-"""A small picture of a board for the board list: copper drawn the way the viewer's Classic colours show it.
+"""A small picture of a board for the board list: copper under green solder mask, the way a real board looks.
 
 Rasterised with a numpy scanline fill and written as PNG with zlib, so no imaging library is needed.
 Only shapes that the viewer publishes are drawn (pads only, for protected boards).
@@ -9,8 +9,8 @@ import zlib
 import numpy as np
 import shapely
 
-BG = (16, 18, 20)
-COLOURS = {"top": (217, 70, 62), "bottom": (61, 127, 224)}
+BOARD = (17, 72, 36)            # green solder mask over bare laminate
+COLOURS = {"top": (86, 168, 90), "bottom": (32, 100, 50)}      # copper under the mask; the far side only shows through
 INNER = [(214, 154, 45), (63, 174, 106), (165, 107, 214), (53, 179, 179)]
 SS = 2          # supersampling, for smooth edges
 
@@ -74,7 +74,7 @@ def render(layers, bounds, path, width=480, max_height=360):
     w, h = max(1, round(bw * scale)), max(1, round(bh * scale))
     W, H = w * SS, h * SS
     img = np.empty((H, W, 3), np.float32)
-    img[:] = BG
+    img[:] = BOARD
     inner = 0
     # far side first, so the top layer ends up on top
     for name, shapes in reversed(layers):
@@ -87,7 +87,7 @@ def render(layers, bounds, path, width=480, max_height=360):
         if not polys:
             continue
         hit = coverage(polys, x0, y1, W / bw, W, H)
-        img[hit] = 0.2 * img[hit] + 0.8 * np.array(col, np.float32)       # the viewer draws layers at 80 %
+        img[hit] = 0.15 * img[hit] + 0.85 * np.array(col, np.float32)
     img = img.reshape(h, SS, w, SS, 3).mean(axis=(1, 3))
     with open(path, "wb") as f:
         f.write(png(np.clip(img + 0.5, 0, 255).astype(np.uint8)))
