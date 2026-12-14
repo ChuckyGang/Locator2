@@ -16,7 +16,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import overrides
+from . import boardview, ipc356, overrides
 
 DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
 BOARDS = DATA / "boards"
@@ -278,6 +278,13 @@ def unpack_zip(fileobj, dest):
         with open(dest / "board.kicad_pcb", "wb") as out:
             shutil.copyfileobj(fileobj, out)
         return
+    if not head.startswith(b"PK"):
+        # A bare boardview file: a board of pads, parts and nets
+        with open(dest / "board.brd", "wb") as out:
+            shutil.copyfileobj(fileobj, out)
+        if not boardview.looks_like(dest / "board.brd"):
+            raise ValueError("not a zip archive, KiCad board or boardview file")
+        return
     with zipfile.ZipFile(fileobj) as z:
         infos = [i for i in z.infolist() if not i.is_dir()]
         # A zipped KiCad project: only the board files are wanted, not libraries, 3D models or backups
@@ -304,16 +311,38 @@ def extract_flat(z, infos, dest):
             shutil.copyfileobj(src, out)
 
 
-def save_lay6(slug, fileobj):
-    """Store a Sprint Layout file next to the gerbers, replacing any earlier one."""
+def save_lay6(slug, fileobj, filename="board.lay6"):
+    """Store a Sprint Layout file, an IPC-D-356 netlist or a boardview next to the gerbers, replacing any
+    earlier file of the same kind. Each names the nets and places the parts; a Sprint Layout file wins."""
     src = BOARDS / slug / "src"
-    for old in src.glob("*.lay6"):
-        old.unlink()
-    with open(src / "board.lay6", "wb") as out:
+    tmp = src / ".upload.tmp"
+    with open(tmp, "wb") as out:
         shutil.copyfileobj(fileobj, out)
+    if filename.lower().endswith(".lay6"):
+        same, target = (lambda f: f.suffix.lower() == ".lay6"), "board.lay6"
+    elif boardview.looks_like(tmp):
+        same, target = boardview.looks_like, "board.brd"
+    else:
+        same, target = (lambda f: f.suffix.lower() in ipc356.SUFFIXES or ipc356.looks_like(f)), "board.ipc"
+    for old in src.iterdir():
+        if old.is_file() and old != tmp and same(old):
+            old.unlink()
+    tmp.rename(src / target)
 
 
-def create_board(title, fileobj, lay6_file=None, protected=False, url="", description=""):
+def netlist(slug):
+    """An IPC-D-356A netlist of what the board publishes, as text."""
+    b = get_board(slug)
+    data = json.loads(gzip.decompress(geometry_path(slug).read_bytes()))
+    return ipc356.write(data, b["title"], b["copper_layers"] or 0)
+
+
+def boardview_file(slug):
+    """An OpenBoardView (.brd) file of what the board publishes, as text. Needs the board's parts."""
+    return boardview.write(json.loads(gzip.decompress(geometry_path(slug).read_bytes())))
+
+
+def create_board(title, fileobj, lay6_file=None, protected=False, url="", description="", lay6_name="board.lay6"):
     """Store an uploaded gerber zip, KiCad project or board file, or picture-locator zip, and start processing it. Returns the slug."""
     base = slugify(title)
     slug, n = base, 2
@@ -322,7 +351,7 @@ def create_board(title, fileobj, lay6_file=None, protected=False, url="", descri
     try:
         unpack_zip(fileobj, BOARDS / slug / "src")
         if lay6_file is not None:
-            save_lay6(slug, lay6_file)
+            save_lay6(slug, lay6_file, lay6_name)
     except Exception:
         shutil.rmtree(BOARDS / slug, ignore_errors=True)
         raise

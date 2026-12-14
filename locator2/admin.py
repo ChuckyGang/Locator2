@@ -95,7 +95,8 @@ def upload(request: Request, title: str = Form(...), archive: UploadFile = File(
         return redirect("/?msg=Give the board a title.")
     try:
         store.create_board(title, archive.file, lay6.file if lay6 and lay6.filename else None,
-                           protected=bool(protected), url=url, description=description)
+                           protected=bool(protected), url=url, description=description,
+                           lay6_name=lay6.filename if lay6 and lay6.filename else "board.lay6")
     except Exception as e:
         return redirect(f"/?msg=Upload failed: {e}")
     return redirect("/")
@@ -113,6 +114,34 @@ def import_board(request: Request, export: UploadFile = File(...)):
     if store.get_board(slug)["sealed"]:
         return redirect(f"/?msg=Imported as {slug} (repair export: pads only, ready to view).")
     return redirect(f"/?msg=Imported as {slug}; it is being processed.")
+
+
+@app.get("/boards/{slug}/netlist")
+def export_netlist(request: Request, slug: str):
+    """The board's nets as an IPC-D-356A netlist, for CAM programs and testers. Made from the published data."""
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b or b["status"] != "ready" or not b["copper_layers"]:
+        raise HTTPException(404, "no such board, or it has no copper")
+    return Response(store.netlist(slug), media_type="text/plain; charset=us-ascii",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}.ipc"'})
+
+
+@app.get("/boards/{slug}/boardview")
+def export_boardview(request: Request, slug: str):
+    """The board's parts, pins and nets as an OpenBoardView file. Made from the published data."""
+    if not logged_in(request):
+        return redirect("/login")
+    b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
+    if not b or b["status"] != "ready" or not b["copper_layers"]:
+        raise HTTPException(404, "no such board, or it has no copper")
+    try:
+        text = store.boardview_file(slug)
+    except store.boardview.BoardviewError as e:
+        return redirect(f"/?msg=No boardview: {e}")
+    return Response(text, media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}.brd"'})
 
 
 @app.get("/boards/{slug}/export")
@@ -183,7 +212,7 @@ def add_lay6(request: Request, slug: str, lay6: UploadFile = File(...)):
         return redirect("/login")
     b = store.get_board(slug) if store.SLUG_RE.match(slug) else None
     if b and b["status"] != "processing" and lay6.filename and not b["sealed"]:
-        store.save_lay6(slug, lay6.file)
+        store.save_lay6(slug, lay6.file, lay6.filename)
         store.start_processing(slug)
     return redirect("/")
 

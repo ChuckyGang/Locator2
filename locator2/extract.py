@@ -29,7 +29,7 @@ from gerbonara import graphic_objects as go
 from gerbonara import graphic_primitives as gp
 from gerbonara.utils import approximate_arc
 
-from . import kicad, lay6, overrides, picture, pnp, thumb
+from . import boardview, ipc356, kicad, lay6, overrides, picture, pnp, thumb
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -290,6 +290,15 @@ def main(src, out, silk_out=None, pads_only=False):
             kc = kicad.read(kfile)
         except (kicad.KicadError, RecursionError, ValueError) as e:
             sys.exit(f"could not read {kfile.name}: {e}")
+    elif not any(classify(f.name) for f in src.iterdir() if f.is_file()):
+        # No copper files: a boardview alone makes a board of pads, one per pin, joined into nets by name.
+        bfiles = [f for f in sorted(src.iterdir()) if f.is_file() and boardview.looks_like(f)]
+        if bfiles:
+            kfile = bfiles[0]
+            try:
+                kc = boardview.board(kfile)
+            except (boardview.BoardviewError, ValueError) as e:
+                sys.exit(f"could not read {kfile.name}: {e}")
 
     layers = []
     if kc:
@@ -372,6 +381,22 @@ def main(src, out, silk_out=None, pads_only=False):
                     dsu.union(first, gi)
         hole_island.append(first)
 
+    # A boardview has no copper between pins: its pins with the same net name are one net.
+    for group in (kc.get("joins") or []) if kc else []:
+        first = None
+        for name, x, y in group:
+            li = next((i for i, (n, _) in enumerate(layers) if n == name), None)
+            if li is None or trees[li] is None:
+                continue
+            pt = Point(x, y)
+            hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
+            if hit is None:
+                continue
+            if first is None:
+                first = offset[li] + hit
+            else:
+                dsu.union(first, offset[li] + hit)
+
     # Number nets: largest copper area first is not meaningful, keep file order.
     net_id = {}
     def net_of(gi):
@@ -415,15 +440,19 @@ def main(src, out, silk_out=None, pads_only=False):
     names, alts, parts, components, lay6_note = {}, {}, {}, [], None
     lay_pads = None     # pads of an aligned layout file
     layer_index = {name: li for li, (name, _) in enumerate(layers)}
-    for f in ([kfile] if kc else sorted(src.iterdir())):
+    # A Sprint Layout file comes first; an IPC-D-356 netlist does the same job for any CAD program.
+    sources = [kfile] if kc else (
+        [f for f in sorted(src.iterdir()) if f.suffix.lower() == ".lay6"] +
+        [f for f in sorted(src.iterdir()) if f.is_file() and f.suffix.lower() not in (".lay6", ".kicad_pcb")
+         and not classify(f.name) and not silk_side(f.name) and f.suffix.lower() not in DRILL_EXT
+         and (ipc356.looks_like(f) or boardview.looks_like(f))])
+    for f in sources:
         if kc:
             lay, dx, dy = kc, 0.0, 0.0      # the board file's own pads: already in place
             if kc["unfilled"]:
                 lay6_note = (f"{kc['unfilled']} copper zone(s) were saved unfilled and are missing: "
                              "fill all zones in KiCad (B), save and upload again")
-        else:
-            if f.suffix.lower() != ".lay6":
-                continue
+        elif f.suffix.lower() == ".lay6":
             try:
                 lay = lay6.read(f)
             except (lay6.Lay6Error, struct.error) as e:
@@ -433,10 +462,30 @@ def main(src, out, silk_out=None, pads_only=False):
             # through-hole pads are matched against the drill holes to find the shift.
             dx, dy, matched = align_offset([(p["x"], p["y"]) for p in lay["pads"] if p["tht"]],
                                            [(x, y) for x, y, _ in holes])
-            if matched < 0.8:
-                lay6_note = (f"{f.name} does not line up with the drill file "
-                             f"(only {matched:.0%} of its pads sit on a hole), so it was not used")
+        elif boardview.looks_like(f):
+            try:
+                lay = boardview.layout(boardview.parse(f))
+            except (boardview.BoardviewError, ValueError) as e:
+                lay6_note = f"could not read {f.name}: {e}"
                 break
+            dx, dy, matched = align_offset([(p["x"], p["y"]) for p in lay["pads"] if p["tht"]],
+                                           [(x, y) for x, y, _ in holes])
+        else:
+            try:
+                lay = ipc356.read(f)
+            except (ipc356.IpcError, ValueError) as e:
+                lay6_note = f"could not read {f.name}: {e}"
+                break
+            # The same: shift onto the drill holes. Some writers get the units wrong, so the other unit is tried too.
+            tries = [lay, ipc356.rescaled(lay, ipc356.MICRON / ipc356.INCH if lay["scale"] == ipc356.INCH
+                                          else ipc356.INCH / ipc356.MICRON)]
+            fits = [(align_offset([(p["x"], p["y"]) for p in t["pads"] if p["tht"]],
+                                  [(x, y) for x, y, _ in holes]), t) for t in tries]
+            (dx, dy, matched), lay = max(fits, key=lambda e: e[0][2])
+        if not kc and matched < 0.8:
+            lay6_note = (f"{f.name} does not line up with the drill file "
+                         f"(only {matched:.0%} of its pads sit on a hole), so it was not used")
+            break
         for pad in lay["pads"]:
             pad["x"] += dx
             pad["y"] += dy
