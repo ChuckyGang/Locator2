@@ -47,6 +47,9 @@
   #ctools { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 6px; font-size: 13px; }
   #ctools .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   #ctools button { padding: 3px 8px; font-size: 12px; }
+  #ctools #cleardone { margin-left: auto; border-color: #6a3a36; color: #ffb3ab; }
+  #ctools #cleardone:hover { background: #3a2320; }
+  #ctools button:disabled { opacity: .4; cursor: default; background: #252a30; }
   #panel #ctools label { padding: 0; gap: 5px; }
   #modebar { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #aab2ba; }
   .seg { display: inline-flex; border: 1px solid #3a424a; border-radius: 6px; overflow: hidden; }
@@ -176,10 +179,10 @@
       <div class="row"><button id="zoomparts" title="Zoom so all located parts on this side fit">Zoom to parts</button>
         <label title="Make the located parts blink"><input type="checkbox" id="flash">Flash</label></div>
       <div class="row"><label title="Hide parts ticked off as populated, to see what is left"><input type="checkbox" id="hidedone">Hide ticked</label>
-        <span class="n" id="donecount"></span></div>
+        <button id="cleardone" title="Untick every part on both sides, after asking">Reset ticks</button></div>
+      <div class="row"><span class="n" id="donecount"></span></div>
       <div class="row"><button id="exportdone" title="Save the ticked-off parts to a file">Export ticks</button>
         <button id="importdone" title="Load ticked-off parts from a file">Import</button>
-        <button id="cleardone" title="Untick every part">Clear</button>
         <input type="file" id="importfile" accept=".json,application/json" hidden></div>
     </div>
     <div id="complist"></div>
@@ -676,6 +679,7 @@ function saveTicks() { store.set('ticked.' + board.slug, [...ticked]); }
 function showDoneCount() {
   const side = view.flip ? 'b' : 't', here = board.components.filter(c => c.s === side);
   document.getElementById('donecount').textContent = `${here.filter(isDone).length} of ${here.length} ticked on this side`;
+  document.getElementById('cleardone').disabled = !ticked.size;
 }
 function renderComps() {
   let html = '';
@@ -1183,7 +1187,7 @@ function initCompTools() {
   flash.onchange = () => { flashOn = flash.checked; store.set('flash', flashOn); dirty = true; };
   hide.onchange = () => { hideDone = hide.checked; store.set('hidedone', hideDone); renderComps(); dirty = true; };
   document.getElementById('cleardone').onclick = () => {
-    if (!ticked.size || !confirm(`Untick all ${ticked.size} parts on this board?`)) return;
+    if (!ticked.size || !confirm(`Reset ticks: untick all ${ticked.size} ticked parts on this board, top and bottom? This cannot be undone (unless you exported them).`)) return;
     ticked.clear(); saveTicks(); renderComps(); dirty = true;
   };
   document.getElementById('exportdone').onclick = () => {
