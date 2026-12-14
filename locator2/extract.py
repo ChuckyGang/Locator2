@@ -37,14 +37,17 @@ ARC_ERR = 0.01      # mm, max deviation when flattening arcs
 QUAD_SEGS = 8       # segments per quarter circle for round shapes
 DRILL_EXT = (".drl", ".xln", ".exc", ".drd")
 LAYER_PATTERNS = [      # (regex on lower-case file name, layer name or None for inner + group 1)
-    (r"copper[_-]?top|f[_.]cu|\.gtl$|\.cmp$|top[_-]?copper|top[_-]?layer", "top"),
-    (r"copper[_-]?bottom|b[_.]cu|\.gbl$|\.sol$|bottom[_-]?copper|bottom[_-]?layer", "bottom"),
-    (r"copper[_-]?inner[_-]?(\d+)|in(?:ner)?[_-]?(\d+)[_.]cu|\.g(\d+)$|\.gp?(\d+)$|inner[_-]?(?:layer)?[_-]?(\d+)", None),
+    (r"copper[_-]?top|f[_.]cu|\.gtl$|\.cmp$|top[_-]?copper|top[_-]?layer|top[_-]?signal", "top"),
+    (r"copper[_-]?bottom|b[_.]cu|\.gbl$|\.sol$|bottom[_-]?copper|bottom[_-]?layer|bottom[_-]?signal", "bottom"),
+    (r"copper[_-]?inner[_-]?(\d+)|in(?:ner)?[_-]?(\d+)[_.]cu|\.g(\d+)$|\.gp?(\d+)$|inner[_-]?(?:layer)?[_-]?(\d+)"
+     r"|(?:^|[_.-])in(\d+)\.\w+$", None),
+    # An inner plane named after its supply, e.g. board_GND.gbr: numbered after the other inner layers.
+    (r"(?:^|[_.-])(?:gnd|ground|vcc|vdd|pwr|power|plane)\.(?:gbr|gbx|ger|art|pho)$", "plane"),
 ]
 
 
 def classify(filename):
-    """Return 'top', 'bottom', 'innerN' or None for a file name."""
+    """Return 'top', 'bottom', 'innerN', 'plane' (an inner layer without a number) or None for a file name."""
     n = filename.lower()
     if n.endswith(DRILL_EXT) or silk_side(n) or re.search(r"mask|paste|outline|silk", n):
         return None
@@ -296,6 +299,10 @@ def main(src, out, silk_out=None, pads_only=False):
             name = classify(f.name) if f.is_file() else None
             if name:
                 layers.append((name, f))
+        planes = [f for name, f in layers if name == "plane"]
+        layers = [(name, f) for name, f in layers if name != "plane"]
+        n = max((layer_sort_key(name)[1] for name, _ in layers if name.startswith("inner")), default=0)
+        layers += [(f"inner{n + i}", f) for i, f in enumerate(planes, 1)]
     layers.sort(key=lambda x: layer_sort_key(x[0]))
     if not layers and picture.find(src):
         # No copper at all, only pictures of the board and a part list: a component locator and nothing more.
