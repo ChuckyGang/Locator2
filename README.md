@@ -16,10 +16,9 @@ else does this pin go?", but it works for any board you have Gerbers for.
   each board's project page and schematics.
 - Click any copper: the whole net lights up on all layers, with its name and
   the parts on it. Search nets by name.
-- Ctrl+click (or tick "Clicks add nets" on a touch screen) to light several
-  nets at once, each in a colour of its own, with the parts that sit on more
-  than one of them. The colours are chosen so they never match the copper
-  under them.
+- Tick "Multiclick" to light several nets at once, each in a colour of its
+  own, with the parts that sit on more than one of them. The colours are
+  chosen so they never match the copper under them.
 - Zoom in far enough and the net name is written in every pad.
 - Find components by name (`U107`, `D191`), or browse them by kind. The count
   shows how many sit on the side you are looking at.
