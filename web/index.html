@@ -43,8 +43,20 @@
   .n { color: #8b949e; font-variant-numeric: tabular-nums; }
   .on .n { color: inherit; }
   .cat.none, .grp.none { opacity: 0.45; }
+  .grp.has { background: #1c3036; }
+  #ctools { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 6px; font-size: 13px; }
+  #ctools .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  #ctools button { padding: 3px 8px; font-size: 12px; }
+  #panel #ctools label { padding: 0; gap: 5px; }
+  #modebar { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #aab2ba; }
+  .seg { display: inline-flex; border: 1px solid #3a424a; border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 4px 9px; font-size: 12px; }
+  .seg button + button { border-left: 1px solid #3a424a; }
+  .seg button.on { background: #17404a; color: #9ff0ff; }
+  #cinfo .chip.done { text-decoration: line-through; color: #4be37a; }
+  #cinfo label.tick { display: flex; gap: 6px; margin-top: 6px; color: #d8dce0; }
   #cinfo { margin-top: 8px; font-size: 13px; color: #aab2ba; }
-  #cinfo:not(:empty) { padding-bottom: 8px; border-bottom: 1px solid #2c3238; }
+  #cinfo:not(:empty) { padding-top: 8px; border-top: 1px solid #2c3238; }
   #cinfo b { color: #7fe9ff; }
   #cinfo .dim { color: #6c757d; font-size: 12px; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
@@ -142,7 +154,9 @@
   <hr id="sep">
   <button id="flip">Flip board</button>
   <button id="fit">Fit</button>
+  <button id="rot" title="Turn the board a quarter turn clockwise">Rotate</button>
   <span id="side">Top side</span>
+  <div id="modebar" hidden>Click picks <span class="seg" id="clickmode"><button data-m="net">Nets</button><button data-m="part">Parts</button><button data-m="tick" title="Click a part to tick it off as populated, click again to undo">Tick off</button></span></div>
   <input id="search" list="netlist" placeholder="Find net by name…" autocomplete="off" hidden>
   <datalist id="netlist"></datalist>
   <input id="csearch" list="complistdl" placeholder="Find component, e.g. D191…" autocomplete="off" hidden>
@@ -150,8 +164,18 @@
   <div id="info">Click a pad, hole or trace.</div>
   <details id="compbox" hidden>
     <summary>Components <span class="n" id="compcount"></span></summary>
-    <div id="cinfo"></div>
+    <div id="ctools">
+      <div class="row"><button id="zoomparts" title="Zoom so all located parts on this side fit">Zoom to parts</button>
+        <label title="Make the located parts blink"><input type="checkbox" id="flash">Flash</label></div>
+      <div class="row"><label title="Hide parts ticked off as populated, to see what is left"><input type="checkbox" id="hidedone">Hide ticked</label>
+        <span class="n" id="donecount"></span></div>
+      <div class="row"><button id="exportdone" title="Save the ticked-off parts to a file">Export ticks</button>
+        <button id="importdone" title="Load ticked-off parts from a file">Import</button>
+        <button id="cleardone" title="Untick every part">Clear</button>
+        <input type="file" id="importfile" accept=".json,application/json" hidden></div>
+    </div>
     <div id="complist"></div>
+    <div id="cinfo"></div>
   </details>
 </div>
 <div id="status"></div>
@@ -179,7 +203,7 @@ const THEMES = {
   Blue:    { bg: '#06101e', top: '#598ecc', bottom: '#1f4686', inner: ['#46a6b3', '#727dc4', '#327291', '#8d9dcc'],
              hi: '#ffe14d', comp: '#ff8a3d', silk: '#ffffff', outline: '#5c7396' },
   Light:   { bg: '#f3f2ee', top: '#c0392b', bottom: '#2b6cb0', inner: ['#b7791f', '#2f855a', '#805ad5', '#0f8f8f'],
-             hi: '#e6007a', comp: '#0b8f3a', silk: '#2a2f36', outline: '#555d66' },
+             hi: '#e6007a', comp: '#0b8f3a', done: '#1f9d4a', silk: '#2a2f36', outline: '#555d66' },
 };
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('locator2.' + k)) ?? d; } catch { return d; } },
@@ -203,7 +227,7 @@ function applyTheme() {
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const info = document.getElementById('info'), statusEl = document.getElementById('status');
 let board = null, layers = [], holesPath = null, outlinePath = null;
-let view = { s: 1, tx: 0, ty: 0, flip: false };
+let view = { s: 1, tx: 0, ty: 0, flip: false, rot: 0 };     // rot: quarter turns clockwise, in degrees
 let sel = null, selPaths = [], selPlanes = [], selHoles = null, dirty = true;
 let selRings = null;      // protected boards: ring each highlighted pad so it can be found when zoomed out
 let compSel = null, compFocus = null, openCat = null, cats = [];   // component locator state
@@ -211,28 +235,48 @@ const ADMIN = document.documentElement.dataset.admin === '1';     // served by t
 let pics = null;            // picture boards: { top: Image, bottom: Image }, no copper at all
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
 let namesOn = store.get('padnames', true);      // net names printed in pads once they are big enough on screen
+let clickMode = 'net';                          // what a click on the board picks: net, part or tick
+let flashOn = store.get('flash', false), hideDone = store.get('hidedone', false);
+let ticked = new Set();                         // parts ticked off as populated: side + ':' + name, kept per board
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
   dirty = true;
 }
-function fit() {
-  const [x0, y0, x1, y1] = board.bbox, m = 30;
-  const w = cv.clientWidth, h = cv.clientHeight;
-  view.s = Math.min((w - 2 * m) / (x1 - x0), (h - 2 * m) / (y1 - y0));
-  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  view.tx = w / 2 - (view.flip ? -1 : 1) * view.s * cx;
-  view.ty = h / 2 - view.s * cy;
-  dirty = true;
+// board (mm) -> screen (css px): mirrored for the bottom side, then turned, then scaled.
+// Returns [a, b, c, d] as in setTransform: X = a*x + c*y + tx, Y = b*x + d*y + ty.
+function mat() {
+  const r = view.rot * Math.PI / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r));
+  const f = view.flip ? -1 : 1, s = view.s;
+  return [s * co * f, s * si * f, -s * si, s * co];
 }
-// screen (css px) <-> board (mm)
+const turned = () => view.rot % 180 !== 0;
+function toScreen(x, y) {
+  const [a, b, c, d] = mat();
+  return [a * x + c * y + view.tx, b * x + d * y + view.ty];
+}
 function toBoard(px, py) {
-  return [(px - view.tx) / ((view.flip ? -1 : 1) * view.s), (py - view.ty) / view.s];
+  const [a, b, c, d] = mat(), det = a * d - b * c, X = px - view.tx, Y = py - view.ty;
+  return [(d * X - c * Y) / det, (a * Y - b * X) / det];
 }
+function centerOn(x, y, px = cv.clientWidth / 2, py = cv.clientHeight / 2) {     // put board point x,y at screen px,py
+  const [a, b, c, d] = mat();
+  view.tx = px - (a * x + c * y); view.ty = py - (b * x + d * y); dirty = true;
+}
+// Zoom so the box x0..x1, y0..y1 (board mm) fills the area left free by the panel.
+function fitBox(x0, y0, x1, y1, m, besidePanel) {
+  const W = cv.clientWidth, H = cv.clientHeight, panel = document.getElementById('panel');
+  const left = besidePanel && W > 760 ? panel.offsetLeft + panel.offsetWidth : 0;
+  let w = x1 - x0, h = y1 - y0;
+  if (turned()) [w, h] = [h, w];
+  view.s = Math.min(400, (W - left - 2 * m) / w, (H - 2 * m) / h);
+  centerOn((x0 + x1) / 2, (y0 + y1) / 2, left + (W - left) / 2, H / 2);
+}
+function fit() { fitBox(...board.bbox, 30); }
 function applyView() {
-  const dpr = window.devicePixelRatio || 1, sx = (view.flip ? -1 : 1) * view.s;
-  ctx.setTransform(sx * dpr, 0, 0, view.s * dpr, view.tx * dpr, view.ty * dpr);
+  const dpr = window.devicePixelRatio || 1, [a, b, c, d] = mat();
+  ctx.setTransform(a * dpr, b * dpr, c * dpr, d * dpr, view.tx * dpr, view.ty * dpr);
 }
 
 function draw() {
@@ -288,19 +332,28 @@ function draw() {
     ctx.strokeStyle = theme.hi; ctx.lineWidth = 1.5 / view.s;
     ctx.stroke(selHoles);
   }
+  const sideKey = view.flip ? 'b' : 't';
+  if (clickMode === 'tick' && !hideDone) {      // ticking off: show what is done already
+    ctx.strokeStyle = theme.done || '#4be37a'; ctx.lineWidth = 1.5 / view.s;
+    for (const c of board.components) if (c.s === sideKey && isDone(c) && !(compSel && compSel.comps.includes(c))) {
+      const [x0, y0, x1, y1] = c.b; ctx.globalAlpha = 0.8; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    }
+  }
   if (compSel) {                // located components on the side being looked at
-    const sideKey = view.flip ? 'b' : 't', minR = 6 / view.s;
-    ctx.fillStyle = ctx.strokeStyle = theme.comp;
+    const minR = 6 / view.s, pulse = flashOn ? 0.5 + 0.5 * Math.sin(performance.now() / 160) : 1;
     for (const c of compSel.comps) {
-      if (c.s !== sideKey) continue;
-      const [x0, y0, x1, y1] = c.b, focus = c === compFocus;
-      ctx.globalAlpha = 0.35; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.globalAlpha = 1; ctx.lineWidth = (focus ? 3 : 1.5) / view.s;
+      if (c.s !== sideKey || hidden(c)) continue;
+      const [x0, y0, x1, y1] = c.b, focus = c === compFocus, done = isDone(c);
+      ctx.fillStyle = ctx.strokeStyle = done ? theme.done || '#4be37a' : theme.comp;
+      const k = done ? 1 : pulse;               // ticked parts do not blink: they are done
+      ctx.globalAlpha = 0.35 * k + (flashOn && !done ? 0.1 : 0); ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.globalAlpha = 0.25 + 0.75 * k; ctx.lineWidth = (focus ? 3 : 1.5) / view.s;
       ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       if (focus || Math.max(x1 - x0, y1 - y0) / 2 < minR) {     // too small to see: ring it
         ctx.beginPath(); ctx.arc((x0 + x1) / 2, (y0 + y1) / 2, focus ? Math.max(minR * 2, (x1 - x0 + y1 - y0) / 2) : minR, 0, 7); ctx.stroke();
       }
     }
+    ctx.globalAlpha = 1;
   }
   ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
@@ -311,7 +364,7 @@ const MIN_FONT = 7, MAX_FONT = 15, CHAR_W = 0.6;
 function drawPadNames(order) {
   const L = order.filter(l => l.on && l.pads && l.pads.length).pop();
   if (!L || L.maxPad * view.s < 12) return;          // nothing can hold a name yet: skip the whole layer
-  const dpr = window.devicePixelRatio || 1, s = view.s, sx = view.flip ? -s : s;
+  const dpr = window.devicePixelRatio || 1, s = view.s, swap = turned();
   const W = cv.clientWidth, H = cv.clientHeight;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   ctx.strokeStyle = theme.bg; ctx.fillStyle = theme.silk;
@@ -319,7 +372,7 @@ function drawPadNames(order) {
   for (const [x, y, w, h, n] of L.pads) {
     const name = board.names[n];
     if (!name) continue;
-    const X = view.tx + sx * x, Y = view.ty + s * y, pw = w * s, ph = h * s;
+    const [X, Y] = toScreen(x, y), pw = (swap ? h : w) * s, ph = (swap ? w : h) * s;
     if (X + pw < 0 || X - pw > W || Y + ph < 0 || Y - ph > H) continue;
     const across = Math.min(ph * 0.7, pw * 0.92 / (name.length * CHAR_W));    // written along the pad's width
     const up = Math.min(pw * 0.7, ph * 0.92 / (name.length * CHAR_W));        // or along its height
@@ -333,7 +386,7 @@ function drawPadNames(order) {
   }
   ctx.globalAlpha = 1;
 }
-function loop() { draw(); requestAnimationFrame(loop); }
+function loop() { if (flashOn && compSel) dirty = true; draw(); requestAnimationFrame(loop); }
 
 const idleText = () => board && board.images ? 'Pick a kind of part below, or search for one by name.' : board && board.protected ? 'Click a pad to see every pad on the same net.' : 'Click a pad, hole or trace.';
 // sel is a Set of net ids, or null
@@ -516,7 +569,20 @@ function buildCats() {
       a.v.localeCompare(b.v, undefined, { numeric: true }));
 }
 // All counts are for the side being looked at: that is what has to be populated there.
-const onSide = comps => comps.filter(c => c.s === (view.flip ? 'b' : 't')).length;
+// With "Hide ticked" on, parts ticked off as populated drop out of the counts: what is left to do.
+const onSide = comps => comps.filter(c => c.s === (view.flip ? 'b' : 't') && !hidden(c)).length;
+const tickKey = c => c.s + ':' + c.n;
+const isDone = c => ticked.has(tickKey(c));
+const hidden = c => hideDone && isDone(c) && !(compSel && compSel.one === c);   // a part picked by name always shows
+function setDone(c, on) {
+  if (on) ticked.add(tickKey(c)); else ticked.delete(tickKey(c));
+  saveTicks(); renderComps(); dirty = true;
+}
+function saveTicks() { store.set('ticked.' + board.slug, [...ticked]); }
+function showDoneCount() {
+  const side = view.flip ? 'b' : 't', here = board.components.filter(c => c.s === side);
+  document.getElementById('donecount').textContent = `${here.filter(isDone).length} of ${here.length} ticked on this side`;
+}
 function renderComps() {
   let html = '';
   for (const cat of cats) {
@@ -525,31 +591,37 @@ function renderComps() {
     if (!open) continue;
     const rows = cat.groups.map(g => [g, onSide(g.comps)]).sort((a, b) => b[1] - a[1]);
     for (const [g, k] of rows) {
-      const on = compSel && compSel.group === g;
-      html += `<div class="grp${on ? ' on' : ''}${k ? '' : ' none'}" data-cat="${esc(cat.label)}" data-key="${esc(g.key)}"><span>${esc(g.v || '(no value)')} <i>${esc(g.p)}</i></span><span class="n">${k}</span></div>`;
+      const on = compSel && compSel.group === g, has = compSel && compSel.one && g.comps.includes(compSel.one);
+      html += `<div class="grp${on ? ' on' : ''}${has ? ' has' : ''}${k ? '' : ' none'}" data-cat="${esc(cat.label)}" data-key="${esc(g.key)}"><span>${esc(g.v || '(no value)')} <i>${esc(g.p)}</i></span><span class="n">${k}</span></div>`;
     }
   }
   document.getElementById('complist').innerHTML = html;
   document.getElementById('compcount').textContent = `${onSide(board.components)} on ${view.flip ? 'bottom' : 'top'}`;
+  showDoneCount();
   renderCompInfo();
 }
 function renderCompInfo() {
   const el = document.getElementById('cinfo');
   if (!compSel) { el.innerHTML = ''; return; }
-  const here = compSel.comps.filter(c => c.s === (view.flip ? 'b' : 't')), other = compSel.comps.length - here.length;
+  const side = view.flip ? 'b' : 't';
+  const here = compSel.comps.filter(c => c.s === side && !hidden(c)), other = compSel.comps.filter(c => c.s !== side && !hidden(c)).length;
+  const gone = compSel.comps.filter(c => c.s === side && hidden(c)).length;
   if (compSel.one) {            // found by name: one part, whichever side it is on
     const c = compSel.one;
     el.innerHTML = `<b>${esc(c.n)}</b> on the ${c.s === 'b' ? 'bottom' : 'top'} side` +
-      `<br><span class="dim">${esc([c.v, c.p].filter(Boolean).join(' · ') || 'no value')}</span>`;
+      `<br><span class="dim">${esc([c.v, c.p].filter(Boolean).join(' · ') || 'no value')}</span>` +
+      `<label class="tick"><input type="checkbox"${isDone(c) ? ' checked' : ''}>Populated</label>`;
+    el.querySelector('label.tick input').onchange = e => setDone(c, e.target.checked);
     if (ADMIN) compEditor(c, el);
     return;
   }
   const what = compSel.group ? `${esc(compSel.group.v || '(no value)')} ${esc(compSel.group.p)}` : esc(compSel.cat.label);
   let html = `<b>${here.length} × ${what}</b> on the ${view.flip ? 'bottom' : 'top'} side` +
-    (other ? `<br><span class="dim">${other} more on the ${view.flip ? 'top' : 'bottom'} side</span>` : '');
+    (other ? `<br><span class="dim">${other} more on the ${view.flip ? 'top' : 'bottom'} side</span>` : '') +
+    (gone ? `<br><span class="dim">${gone} ticked off and hidden</span>` : '');
   const sorted = [...here].sort((a, b) => a.n.localeCompare(b.n, undefined, { numeric: true }));
   html += `<div class="parts">${sorted.slice(0, 200).map(c =>
-    `<span class="chip" data-name="${esc(c.n)}" title="${esc(c.v)} ${esc(c.p)}">${esc(c.n)}</span>`).join(' ')}` +
+    `<span class="chip${isDone(c) ? ' done' : ''}" data-name="${esc(c.n)}" title="${esc(c.v)} ${esc(c.p)}">${esc(c.n)}</span>`).join(' ')}` +
     `${sorted.length > 200 ? ` <span class="dim">+${sorted.length - 200} more</span>` : ''}</div>`;
   el.innerHTML = html;
 }
@@ -575,24 +647,52 @@ function searchComp(text) {
   }
   selectOne(c);
 }
-function selectOne(c) {         // show one part, whichever side it is on
+function selectOne(c, move = true) {      // show one part, whichever side it is on; move: bring it into view
   const cat = cats.find(cat => cat.comps.includes(c));
   selectComps(cat);
   compSel = { cat, group: null, comps: [c], one: c };
+  openCat = cat.label;          // and show it in the list: its kind open, its value row marked
   document.getElementById('csearch').value = c.n;
   info.textContent = idleText();
   document.getElementById('compbox').open = true;
-  focusComp(c);                 // turns the board to the part's side and centres on it
+  if (move) focusComp(c);       // turns the board to the part's side and centres on it
+  else compFocus = c;
   renderComps();
+  const row = document.querySelector('#complist .grp.has');
+  if (row) row.scrollIntoView({ block: 'nearest' });
 }
 function focusComp(c) {
   if ((c.s === 'b') !== view.flip) document.getElementById('flip').click();
   compFocus = c;
-  const cx = (c.b[0] + c.b[2]) / 2, cy = (c.b[1] + c.b[3]) / 2;
   view.s = Math.max(view.s, 9);
-  view.tx = cv.clientWidth / 2 - (view.flip ? -1 : 1) * view.s * cx;
-  view.ty = cv.clientHeight / 2 - view.s * cy;
-  dirty = true;
+  centerOn((c.b[0] + c.b[2]) / 2, (c.b[1] + c.b[3]) / 2);
+}
+function zoomToParts() {
+  if (!compSel) return;
+  const side = view.flip ? 'b' : 't';
+  let list = compSel.comps.filter(c => c.s === side && !hidden(c));
+  if (!list.length) {           // none on this side: turn the board over to the ones there are
+    list = compSel.comps.filter(c => c.s !== side && !hidden(c));
+    if (!list.length) return;
+    document.getElementById('flip').click();
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const { b } of list) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, w = Math.max(x1 - x0, 8), h = Math.max(y1 - y0, 8);   // one small part: not too close
+  fitBox(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, 40, true);
+}
+// Any part under a board point on the side being looked at; the smallest wins where they overlap.
+function compUnder(x, y) {
+  const side = view.flip ? 'b' : 't', pad = 2 / view.s;
+  let best = null, area = Infinity;
+  for (const c of board.components) {
+    if (c.s !== side || hidden(c)) continue;
+    const [x0, y0, x1, y1] = c.b;
+    if (x < x0 - pad || x > x1 + pad || y < y0 - pad || y > y1 + pad) continue;
+    const a = (x1 - x0) * (y1 - y0);
+    if (a < area) { best = c; area = a; }
+  }
+  return best;
 }
 function compAt(x, y) {         // a located component under a board point, on the side being looked at
   if (!compSel) return null;
@@ -611,7 +711,9 @@ document.getElementById('complist').addEventListener('click', e => {
 });
 document.getElementById('cinfo').addEventListener('click', e => {
   const chip = e.target.closest('.chip'); if (!chip || !compSel) return;
-  const c = compSel.comps.find(c => c.n === chip.dataset.name); if (c) ADMIN ? selectOne(c) : focusComp(c);   // admin: open it for renaming
+  const c = compSel.comps.find(c => c.n === chip.dataset.name); if (!c) return;
+  if (clickMode === 'tick') return setDone(c, !isDone(c));
+  ADMIN ? selectOne(c) : focusComp(c);   // admin: open it for renaming
 });
 
 function pick(px, py) {
@@ -662,7 +764,8 @@ function hideTip() { tip.hidden = true; hoverAt = null; }
 function showTip() {
   hoverQueued = false;
   if (!hoverAt || !board || ptrs.size) return hideTip();
-  const [px, py] = hoverAt, comp = compAt(...toBoard(px, py)), n = comp ? 0 : pick(px, py);
+  const [px, py] = hoverAt, at = toBoard(px, py);
+  const comp = clickMode === 'net' ? compAt(...at) : compUnder(...at), n = comp || clickMode !== 'net' ? 0 : pick(px, py);
   if (!n && !comp) { tip.hidden = true; return; }
   const name = comp ? [comp.n, comp.v, comp.p].filter(Boolean).join(' · ') : board.names[n];
   tip.textContent = name || `net #${n}`;
@@ -682,7 +785,20 @@ cv.addEventListener('pointerdown', hideTip);
 
 function up(e) {
   if (!ptrs.delete(e.pointerId)) return;
-  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') selectNet(pick(e.clientX, e.clientY));
+  if (ptrs.size === 0 && moved <= 4 && e.type === 'pointerup') boardClick(e.clientX, e.clientY);
+}
+function boardClick(px, py) {
+  if (clickMode === 'net') return selectNet(pick(px, py));
+  const c = compUnder(...toBoard(px, py));
+  if (!c) return;
+  if (clickMode === 'tick') { setDone(c, !isDone(c)); hoverQueued || showTip(); return; }
+  selectOne(c, false);          // part: show it in the list, leave the view where it is
+}
+function setClickMode(m) {
+  clickMode = m;
+  for (const b of document.querySelectorAll('#clickmode button')) b.classList.toggle('on', b.dataset.m === m);
+  cv.style.cursor = m === 'net' ? '' : 'pointer';
+  hideTip(); dirty = true;
 }
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 cv.addEventListener('wheel', e => { e.preventDefault(); tip.hidden = true; zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
@@ -692,8 +808,15 @@ document.getElementById('fit').onclick = fit;
 document.getElementById('flip').onclick = () => {
   const [cx, cy] = toBoard(cv.clientWidth / 2, cv.clientHeight / 2);
   view.flip = !view.flip;
-  view.tx = cv.clientWidth / 2 - (view.flip ? -1 : 1) * view.s * cx; dirty = true;
+  view.rot = (360 - view.rot) % 360;            // turned over left to right, as seen on screen
+  centerOn(cx, cy);
   showSide();
+};
+document.getElementById('rot').onclick = () => {
+  const [cx, cy] = toBoard(cv.clientWidth / 2, cv.clientHeight / 2);
+  view.rot = (view.rot + 90) % 360;
+  centerOn(cx, cy);
+  store.set('rot.' + board.slug, view.flip ? (360 - view.rot) % 360 : view.rot);   // kept as seen from the top
 };
 function showSide() {
   if (cats.length) renderComps();
@@ -909,7 +1032,9 @@ async function load() {
   board.components = Array.isArray(board.components) ? board.components : [];
   board.compValue = Object.fromEntries(board.components.map(c => [c.n, [c.v, c.p].filter(Boolean).join(' ')]));
   if (board.components.length) {
+    ticked = new Set(store.get('ticked.' + slug, []));
     buildCats(); renderComps();
+    initCompTools();
     document.getElementById('compbox').hidden = false;
     if (board.images) document.getElementById('compbox').open = true;
     refreshCompList();
@@ -924,6 +1049,7 @@ async function load() {
     box.addEventListener('change', () => searchName(box.value));
     box.addEventListener('keydown', e => { if (e.key === 'Enter') searchName(box.value); e.stopPropagation(); });
   }
+  view.rot = store.get('rot.' + slug, 0);
   resize(); fit();
   if (q.get('side') === 'bottom') document.getElementById('flip').click();    // ?side=bottom in a link
   info.textContent = idleText();
@@ -932,10 +1058,49 @@ async function load() {
   if (cm && board.components.length) { document.getElementById('csearch').value = decodeURIComponent(cm[1]); searchComp(decodeURIComponent(cm[1])); }
   const nm = /name=([^&]+)/.exec(location.hash); if (nm) searchName(decodeURIComponent(nm[1]));
   const at = /at=([\d.]+),([\d.]+)/.exec(location.hash);      // #at=x,y in board mm
-  if (at) selectNet(pick(view.tx + view.s * +at[1], view.ty + view.s * +at[2]));
+  if (at) selectNet(pick(...toScreen(+at[1], +at[2])));
   statusEl.textContent = (board.protected ? 'Traces are not published for this board · ' : '') + (board.images ? `${board.components.length} components` : `${board.nets} nets · ${board.holes.length} holes`) + ` · loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   loadingEl.hidden = true;
   loop();
+}
+function initCompTools() {
+  const bar = document.getElementById('modebar');
+  bar.hidden = false;
+  if (board.images) bar.querySelector('[data-m="net"]').remove();     // picture boards have no nets
+  bar.querySelectorAll('button').forEach(b => b.onclick = () => setClickMode(b.dataset.m));
+  setClickMode(board.images ? 'part' : 'net');
+  document.getElementById('zoomparts').onclick = zoomToParts;
+  const flash = document.getElementById('flash'), hide = document.getElementById('hidedone');
+  flash.checked = flashOn; hide.checked = hideDone;
+  flash.onchange = () => { flashOn = flash.checked; store.set('flash', flashOn); dirty = true; };
+  hide.onchange = () => { hideDone = hide.checked; store.set('hidedone', hideDone); renderComps(); dirty = true; };
+  document.getElementById('cleardone').onclick = () => {
+    if (!ticked.size || !confirm(`Untick all ${ticked.size} parts on this board?`)) return;
+    ticked.clear(); saveTicks(); renderComps(); dirty = true;
+  };
+  document.getElementById('exportdone').onclick = () => {
+    const parts = board.components.filter(isDone).map(c => ({ name: c.n, side: c.s === 'b' ? 'bottom' : 'top' }));
+    const data = { locator2: 'ticked', board: board.slug, title: board.name, saved: new Date().toISOString(), parts };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+    a.download = `${board.slug}-populated.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const file = document.getElementById('importfile');
+  document.getElementById('importdone').onclick = () => { file.value = ''; file.click(); };
+  file.onchange = async () => {
+    if (!file.files.length) return;
+    let data;
+    try { data = JSON.parse(await file.files[0].text()); } catch { return alert('That is not a ticked-parts file.'); }
+    if (!data || data.locator2 !== 'ticked' || !Array.isArray(data.parts)) return alert('That is not a ticked-parts file.');
+    if (data.board !== board.slug && !confirm(`This file is for “${data.title || data.board}”, not this board. Load it anyway?`)) return;
+    const known = new Set(board.components.map(tickKey));
+    const keys = data.parts.map(p => (p.side === 'bottom' ? 'b' : 't') + ':' + p.name).filter(k => known.has(k));
+    if (ticked.size && !confirm(`Replace the ${ticked.size} parts ticked now with the ${keys.length} in the file?`)) return;
+    ticked = new Set(keys); saveTicks(); renderComps(); dirty = true;
+    const missing = data.parts.length - keys.length;
+    info.textContent = `Loaded ${keys.length} ticked parts` + (missing ? `; ${missing} are not on this board.` : '.');
+  };
 }
 load().catch(e => {
   document.getElementById('title').textContent = 'Failed to load';
