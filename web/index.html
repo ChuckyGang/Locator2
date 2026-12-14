@@ -205,16 +205,16 @@
 <script>
 'use strict';
 const THEMES = {
-  Classic: { bg: '#101214', top: '#d9463e', bottom: '#3d7fe0', inner: ['#d69a2d', '#3fae6a', '#a56bd6', '#35b3b3'],
-             hi: '#ffe14d', comp: '#39e6ff', silk: '#eceff1', outline: '#7a848e' },
+  Classic: { bg: '#101214', top: '#d9463e', bottom: '#3d7fe0', inner: ['#a56bd6', '#3fae6a', '#d69a2d', '#35b3b3'],
+             pad: '#c9a240', hi: '#ffe14d', comp: '#39e6ff', silk: '#eceff1', outline: '#7a848e' },
   Green:   { bg: '#08150e', top: '#4fab72', bottom: '#176642', inner: ['#94a33e', '#26847c', '#72a78d', '#4c722e'],
-             hi: '#ffd43b', comp: '#ff7ad9', silk: '#f4f7f2', outline: '#5f8a70' },
+             pad: '#c9a240', hi: '#ffd43b', comp: '#ff7ad9', silk: '#f4f7f2', outline: '#5f8a70' },
   Grey:    { bg: '#111215', top: '#a6aaae', bottom: '#565c63', inner: ['#80868b', '#6c7176', '#94989d', '#62686e'],
-             hi: '#ff9f1a', comp: '#39e6ff', silk: '#fff3c4', outline: '#8a9199' },
+             pad: '#c29a3a', hi: '#ff9f1a', comp: '#39e6ff', silk: '#fff3c4', outline: '#8a9199' },
   Blue:    { bg: '#06101e', top: '#598ecc', bottom: '#1f4686', inner: ['#46a6b3', '#727dc4', '#327291', '#8d9dcc'],
-             hi: '#ffe14d', comp: '#ff8a3d', silk: '#ffffff', outline: '#5c7396' },
+             pad: '#c9a240', hi: '#ffe14d', comp: '#ff8a3d', silk: '#ffffff', outline: '#5c7396' },
   Light:   { bg: '#f3f2ee', top: '#c0392b', bottom: '#2b6cb0', inner: ['#b7791f', '#2f855a', '#805ad5', '#0f8f8f'],
-             hi: '#e6007a', comp: '#0b8f3a', done: '#1f9d4a', silk: '#2a2f36', outline: '#555d66' },
+             pad: '#b08420', hi: '#e6007a', comp: '#0b8f3a', done: '#1f9d4a', silk: '#2a2f36', outline: '#555d66' },
 };
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('locator2.' + k)) ?? d; } catch { return d; } },
@@ -228,10 +228,18 @@ let custom = store.get('colors', {});          // per-layer colours the user pic
 function themeColor(L) {
   return custom[L.name] || theme[L.name] || theme.inner[L.innerIdx % theme.inner.length];
 }
+// Pads stand out from traces like gold-plated metal where the solder mask is open. The side looked at gets the
+// pad colour itself; layers behind it a blend with their own colour, so their pads still read as theirs.
+const padColor = () => custom.pads || theme.pad;
+function mixHex(a, b, t) {
+  const x = rgbOf(a), y = rgbOf(b);
+  return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
 function applyTheme() {
   theme = THEMES[themeName];
   document.body.style.background = theme.bg;
   for (const L of layers) { L.color = themeColor(L); if (L.swatch) L.swatch.value = L.color; }
+  if (padSwatch) padSwatch.value = padColor();
   buildHiPalette();
   if (selGroups.length) showSel();      // recolour what is highlighted
   dirty = true;
@@ -259,7 +267,7 @@ function buildHiPalette() {
   const cands = [theme.hi, ...(lum(theme.bg) > 0.4 ? HI_LIGHT : HI_DARK).filter(c => hueGap(c, theme.hi) >= 20)];   // no two near-same yellows
   // the outer layers set the board's look; inner ones lie underneath, dimmed
   const copper = layers.filter(L => L.name === 'top' || L.name === 'bottom' || layers.length < 3)
-    .map(L => L.color).filter(c => lch(c)[1] >= GREY);
+    .map(L => L.color).filter(c => lch(c)[1] >= GREY);   // pads not counted: unselected ones are dimmed under a highlight
   const apart = c => {          // how far, in hue, from the nearest coloured copper layer
     if (contrast(c, theme.bg) < 3) return -1;
     return Math.min(180, ...copper.map(c2 => hueGap(c, c2)));   // white or black: 180, no hue to clash
@@ -282,6 +290,7 @@ let compSel = null, compFocus = null, openCat = null, cats = [];   // component 
 const ADMIN = document.documentElement.dataset.admin === '1';     // served by the admin site: names can be edited
 let pics = null;            // picture boards: { top: Image, bottom: Image }, no copper at all
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
+let padsOn = store.get('padcolour', true), padSwatch = null;   // pads drawn in their own colour
 let namesOn = store.get('padnames', true);      // net names printed in pads once they are big enough on screen
 let clickMode = 'net';                          // what a click on the board picks: net, part or tick
 let flashOn = store.get('flash', false), hideDone = store.get('hidedone', false);
@@ -350,6 +359,16 @@ function draw() {
     ctx.globalAlpha = sel ? 0.22 : compSel ? 0.4 : 0.8;
     ctx.fillStyle = L.color;
     ctx.fill(L.path, 'evenodd');
+    if (padsOn && L.padPath) {
+      const near = L.name === (view.flip ? 'bottom' : 'top');
+      ctx.fillStyle = near ? padColor() : mixHex(L.color, padColor(), 0.5);
+      if (!sel && !compSel) ctx.globalAlpha = 1;      // solid, not tinted by the copper under it
+      ctx.fill(L.padPath, 'nonzero');
+      if (near && view.s > 8) {     // zoomed in: a dark edge, like the mask around the opening: keeps gold apart from a gold-ish plane
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)'; ctx.lineWidth = 1 / view.s;
+        ctx.stroke(L.padPath);
+      }
+    }
   }
   const side = silkOn && silk && silk[view.flip ? 'bottom' : 'top'];
   if (side) {                   // the silkscreen of the side being looked at
@@ -1090,7 +1109,9 @@ async function load() {
     }
     const pads = l.pads || [];
     const maxPad = pads.reduce((m, p) => Math.max(m, p[2], p[3]), 0);
-    return { i, name: l.name, innerIdx, color: '', path, islands: l.islands, on: true, pads, maxPad };
+    // the pads as one path; on a protected board every published shape is a pad
+    const padPath = board.protected ? path : l.pp ? new Path2D(l.pp) : null;
+    return { i, name: l.name, innerIdx, color: '', path, padPath, islands: l.islands, on: true, pads, maxPad };
   });
   holesPath = new Path2D();
   for (const [x, y, d] of board.holes) { holesPath.moveTo(x + d / 2, y); holesPath.arc(x, y, d / 2, 0, 7); }
@@ -1119,6 +1140,17 @@ async function load() {
     lab.innerHTML = `<input type="checkbox"><span class="sw silk"></span><span>silkscreen</span>`;
     lab.firstChild.checked = silkOn;
     lab.firstChild.onchange = e => { silkOn = e.target.checked; store.set('silk', silkOn); dirty = true; };
+    box.appendChild(lab);
+  }
+  if (layers.some(L => L.padPath)) {
+    const lab = document.createElement('label');
+    lab.title = 'Draw pads in their own colour, like bare metal where the solder mask is open';
+    lab.innerHTML = `<input type="checkbox"><input type="color" class="sw" title="Change colour"><span>pads</span>`;
+    lab.firstChild.checked = padsOn;
+    lab.firstChild.onchange = e => { padsOn = e.target.checked; store.set('padcolour', padsOn); applyTheme(); };
+    padSwatch = lab.children[1];
+    padSwatch.oninput = e => { custom.pads = e.target.value; store.set('colors', custom); applyTheme(); };
+    padSwatch.onclick = e => e.stopPropagation();
     box.appendChild(lab);
   }
   if (layers.some(L => L.pads.length)) {

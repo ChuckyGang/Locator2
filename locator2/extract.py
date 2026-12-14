@@ -203,6 +203,19 @@ def component_entry(c, box, dx, dy, approx):
     return e
 
 
+MASK_PATTERNS = [
+    (r"(?:solder)?mask[_-]?top|f[_.]mask|\.gts$|top[_-]?(?:solder)?mask|\.stc$", "top"),
+    (r"(?:solder)?mask[_-]?bot|b[_.]mask|\.gbs$|bottom[_-]?(?:solder)?mask|\.sts$", "bottom"),
+]
+
+
+def mask_side(filename):
+    n = filename.lower()
+    if re.search(r"smd[_-]?mask|paste|stencil|\.gtp$|\.gbp$", n):     # paste stencil (Sprint Layout: "SMD mask")
+        return None
+    return next((side for pat, side in MASK_PATTERNS if re.search(pat, n)), None)
+
+
 def silk_side(filename):
     n = filename.lower()
     return next((side for pat, side in SILK_PATTERNS if re.search(pat, n)), None)
@@ -274,6 +287,19 @@ def pad_list(shapes, net_at):
         seen.add(key)
         out.append([round(c.x, 3), round(-c.y, 3), round(x1 - x0, 3), round(y1 - y0, 3), n])
     return out
+
+
+def exposed(shapes, copper):
+    """The copper a layer shows where the solder mask is open, as polygons: shapes are the mask
+    openings, or the flashed pads when there is no mask file. Clipped to the copper itself."""
+    if not shapes or not copper:
+        return []
+    open_ = unary_union(shapes)
+    near = [copper[int(i)] for i in STRtree(copper).query(open_)]
+    if not near:
+        return []
+    bare = open_.intersection(unary_union(near))
+    return [g for g in shapely.get_parts(bare) if g.geom_type == "Polygon" and g.area > 1e-6]
 
 
 def main(src, out, silk_out=None, pads_only=False):
@@ -405,6 +431,16 @@ def main(src, out, silk_out=None, pads_only=False):
             net_id[r] = len(net_id) + 1
         return net_id[r]
 
+    # Solder mask files, where given: their openings show which copper is bare (pads, untented vias).
+    masks = {}
+    for f in ([] if kc else sorted(src.iterdir())):
+        side = mask_side(f.name) if f.is_file() else None
+        if side and side not in masks:
+            try:
+                masks[side] = layer_copper(f)[0]
+            except Exception as e:      # a broken mask file only costs the pad colours
+                print(f"  mask {f.name} skipped: {e}", file=sys.stderr)
+    bare = {}
     out_layers = []
     for li, (name, f) in enumerate(layers):
         entries = [{"n": net_of(offset[li] + i),
@@ -432,7 +468,10 @@ def main(src, out, silk_out=None, pads_only=False):
             pt = shape.representative_point()
             hit = next((int(i) for i in trees[li].query(pt) if per_layer[li][int(i)].intersects(pt)), None)
             return net_of(offset[li] + hit) if hit is not None else 0
-        out_layers.append({"name": name, "islands": entries, "pads": pad_list(flashes[li], net_at)})
+        # inner layers are under the laminate: no mask, nothing bare
+        bare[li] = exposed(masks.get(name) or flashes[li], per_layer[li]) if name in ("top", "bottom") else []
+        out_layers.append({"name": name, "islands": entries, "pads": pad_list(flashes[li], net_at),
+                           "pp": "".join(poly_path(g) for g in bare[li])})
     out_holes = [[round(x, 3), round(-y, 3), round(d, 3), net_of(gi) if gi is not None else 0]
                  for (x, y, d), gi in zip(holes, hole_island)]
 
@@ -619,7 +658,9 @@ def main(src, out, silk_out=None, pads_only=False):
     shown = ([(layers[li][0], kept[li]) for li in outer] if pads_only
              else [(name, per_layer[li]) for li, (name, _) in enumerate(layers) if name in ("top", "bottom")])
     try:
-        thumb.render(shown, allb, Path(out).with_name("thumb.tmp.png"))
+        top = [li for li, (name, _) in enumerate(layers) if name == "top"]
+        thumb.render(shown, allb, Path(out).with_name("thumb.tmp.png"),
+                     pads=(kept[top[0]] if pads_only else bare.get(top[0])) if top else None)
     except Exception as e:          # a missing picture must not fail the board
         print(f"  thumbnail failed: {e}", file=sys.stderr)
     bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]

@@ -11,6 +11,7 @@ import shapely
 
 BOARD = (17, 72, 36)            # green solder mask over bare laminate
 COLOURS = {"top": (86, 168, 90), "bottom": (32, 100, 50)}      # copper under the mask; the far side only shows through
+PADS = (201, 162, 64)           # bare pads where the mask is open: gold plated
 INNER = [(214, 154, 45), (63, 174, 106), (165, 107, 214), (53, 179, 179)]
 SS = 2          # supersampling, for smooth edges
 
@@ -66,8 +67,9 @@ def coverage(shapes, x0, y1, k, W, H):
     return np.cumsum(diff, axis=1)[:, :W] > 0
 
 
-def render(layers, bounds, path, width=480, max_height=360):
-    """layers: [(name, [polygons])] from top to bottom, in file coordinates (y up); bounds: (x0, y0, x1, y1)."""
+def render(layers, bounds, path, width=480, max_height=360, pads=None):
+    """layers: [(name, [polygons])] from top to bottom, in file coordinates (y up); bounds: (x0, y0, x1, y1).
+    pads: the top side's pad polygons, drawn last as bare metal."""
     x0, y0, x1, y1 = bounds
     bw, bh = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
     scale = min(width / bw, max_height / bh)
@@ -88,6 +90,9 @@ def render(layers, bounds, path, width=480, max_height=360):
             continue
         hit = coverage(polys, x0, y1, W / bw, W, H)
         img[hit] = 0.15 * img[hit] + 0.85 * np.array(col, np.float32)
+    polys = [g for s in pads or [] for g in shapely.get_parts(s) if g.geom_type == "Polygon" and not g.is_empty]
+    if polys:
+        img[coverage(polys, x0, y1, W / bw, W, H)] = PADS
     img = img.reshape(h, SS, w, SS, 3).mean(axis=(1, 3))
     with open(path, "wb") as f:
         f.write(png(np.clip(img + 0.5, 0, 255).astype(np.uint8)))
