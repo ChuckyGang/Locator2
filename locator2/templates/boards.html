@@ -34,10 +34,20 @@
 {% endif %}
 <div class="card">
 {% if boards %}
+<div class="row" id="bfilterbar" style="margin-bottom:12px">
+  <input type="search" id="bfilter" placeholder="Filter boards…" autocomplete="off" style="flex:0 1 300px">
+  <span class="seg" id="bvis">
+    <button type="button" data-v="">All <span class="muted">{{ boards|length }}</span></button>
+    <button type="button" data-v="1">Public <span class="muted">{{ boards|selectattr('public', 'equalto', 1)|list|length }}</span></button>
+    <button type="button" data-v="2">Secret link <span class="muted">{{ boards|selectattr('public', 'equalto', 2)|list|length }}</span></button>
+    <button type="button" data-v="0">Hidden <span class="muted">{{ boards|selectattr('public', 'equalto', 0)|list|length }}</span></button>
+  </span>
+  <span class="muted" id="bshown"></span>
+</div>
 <table>
   <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th>Copper</th><th></th></tr>
   {% for b in boards %}
-  <tr>
+  <tr class="brow" data-vis="{{ b.public }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
     <td>
       <form method="post" action="/boards/{{ b.slug }}/rename" class="row">
         <input type="text" name="title" value="{{ b.title }}" maxlength="120">
@@ -150,6 +160,31 @@
   </tr>
   {% endfor %}
 </table>
+<div class="muted" id="bnone" hidden style="padding:16px 0">No board matches that.</div>
+<script>
+(() => {
+  const KEY = 'locator2-admin-filter', box = document.getElementById('bfilter'), seg = document.getElementById('bvis');
+  const rows = [...document.querySelectorAll('tr.brow')];
+  let st = {};
+  try { st = JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch (e) {}
+  box.value = st.q || '';
+  const apply = () => {
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean), vis = st.v || '';
+    let shown = 0;
+    for (const r of rows) {
+      r.hidden = !((vis === '' || r.dataset.vis === vis) && words.every(w => r.dataset.text.includes(w)));
+      if (!r.hidden) shown++;
+    }
+    for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === vis);
+    document.getElementById('bshown').textContent = shown < rows.length ? `${shown} shown` : '';
+    document.getElementById('bnone').hidden = shown > 0;
+    st.q = box.value; sessionStorage.setItem(KEY, JSON.stringify(st));
+  };
+  box.addEventListener('input', apply);
+  seg.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { st.v = b.dataset.v; apply(); } });
+  apply();
+})();
+</script>
 {% else %}
 <span class="muted">No boards yet.</span>
 {% endif %}

@@ -32,6 +32,14 @@
   .muted { color: #8b949e; font-size: 13px; }
   .given { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; }
   .given img { width: 96px; height: 72px; object-fit: contain; background: #101214; border: 1px solid #2c3238; border-radius: 4px; flex: none; }
+  input[type=search] { background: #101214; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 6px 8px; font: inherit; }
+  .seg { display: inline-flex; }
+  .seg button { border-radius: 0; margin-left: -1px; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button.on { background: #2f6fd0; border-color: #2f6fd0; color: #fff; }
+  .seg button.on .muted { color: #dbe6f7; }
+  tr[hidden] { display: none; }
   .msg { position: sticky; top: 8px; z-index: 5; background: #3a2a12; border: 1px solid #6b4c1a; border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
   .ready { color: #4fc37a; } .failed { color: #ef6b62; } .processing { color: #e0b040; }
   select { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 6px 8px; font: inherit; }
