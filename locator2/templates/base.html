@@ -32,14 +32,30 @@
   .muted { color: #8b949e; font-size: 13px; }
   .given { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; }
   .given img { width: 96px; height: 72px; object-fit: contain; background: #101214; border: 1px solid #2c3238; border-radius: 4px; flex: none; }
-  .msg { background: #3a2a12; border: 1px solid #6b4c1a; border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
+  .msg { position: sticky; top: 8px; z-index: 5; background: #3a2a12; border: 1px solid #6b4c1a; border-radius: 6px; padding: 8px 12px; margin-bottom: 16px; }
   .ready { color: #4fc37a; } .failed { color: #ef6b62; } .processing { color: #e0b040; }
   select { background: #252a30; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 6px 8px; font: inherit; }
   .share { margin-top: 6px; }
   .share form { display: inline; }
   .share input { width: 190px; font-size: 12px; padding: 4px 6px; display: block; margin-bottom: 4px; }
+  header nav { display: flex; gap: 10px; align-items: center; }
+  header a, .back { color: #8fb8ff; }
+  .settings label { display: block; margin-bottom: 12px; }
+  .settings label > span { display: block; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 </style>
 </head>
-<body><main>{% block body %}{% endblock %}</main></body>
+<body><main>{% block body %}{% endblock %}</main>
+<script>
+  // Keep the scroll position when a form posts and the page comes back (redirect or auto refresh),
+  // so a change further down the list does not jump to the top.
+  (function () {
+    const key = "locator2-scroll:" + location.pathname;
+    if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+    addEventListener("pagehide", () => sessionStorage.setItem(key, String(scrollY)));
+    const y = sessionStorage.getItem(key);
+    if (y !== null) addEventListener("load", () => scrollTo(0, +y));
+  })();
+</script>
+</body>
 </html>

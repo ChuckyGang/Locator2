@@ -72,16 +72,39 @@ def index(request: Request, msg: str = ""):
         "public_address": address})
 
 
+@app.get("/settings")
+def settings(request: Request, msg: str = ""):
+    if not logged_in(request):
+        return redirect("/login")
+    return templates.TemplateResponse(request, "settings.html", {
+        "msg": msg, "public_address": store.get_setting("public_address") or ""})
+
+
 @app.post("/settings/address")
 def set_address(request: Request, address: str = Form("")):
-    """The public site's address, only used to show secret boards' links in full."""
+    """The public site's address, put in front of secret boards' links so they can be copied whole."""
     if not logged_in(request):
         return redirect("/login")
     address = address.strip()
     if address and not store.clean_url(address):
-        return redirect("/?msg=The public site address must start with http:// or https://")
+        return redirect("/settings?msg=The public site address must start with http:// or https://")
     store.set_setting("public_address", store.clean_url(address).rstrip("/"))
-    return redirect("/")
+    return redirect("/settings?msg=Saved.")
+
+
+@app.post("/settings/password")
+def change_password(request: Request, current: str = Form(...), new: str = Form(...), again: str = Form(...)):
+    if not logged_in(request):
+        return redirect("/login")
+    if not store.check_password(current):
+        time.sleep(1.5)
+        return redirect("/settings?msg=The current password is wrong.")
+    if new != again:
+        return redirect("/settings?msg=The two new passwords differ.")
+    if len(new) < 8:
+        return redirect("/settings?msg=The new password must have at least 8 characters.")
+    store.set_password(new)
+    return redirect("/settings?msg=Password changed.")
 
 
 @app.post("/boards")

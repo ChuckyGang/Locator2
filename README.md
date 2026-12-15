@@ -108,8 +108,13 @@ sudo -u locator2 env LOCATOR2_DATA=/var/lib/locator2 \
      /opt/locator2/.venv/bin/python -m locator2.cli set-password
 ```
 
-Use at least 8 characters. Run the same command again to change it later.
+Use at least 8 characters. Change it later under **Settings** in the admin, or run
+the same command again (also the way back in if it is forgotten).
 Until a password is set, the admin login page says so and lets no one in.
+
+After logging in, open **Settings** and enter the public site's address
+(for example `https://boards.example.org`): secret board links are then copied
+whole, ready to send.
 
 ### 5. The services
 

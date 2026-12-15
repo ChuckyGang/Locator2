@@ -3,7 +3,7 @@
 {% block body %}
 <header>
   <h1>Locator2 admin</h1>
-  <form method="post" action="/logout"><button>Log out</button></form>
+  <nav><a href="/settings">Settings</a><form method="post" action="/logout"><button>Log out</button></form></nav>
 </header>
 {% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
 
@@ -29,11 +29,9 @@
 </form>
 
 <h2>Boards</h2>
-<form class="row" method="post" action="/settings/address" style="margin-bottom:10px">
-  <span class="muted">Public site address, for secret links:</span>
-  <input type="url" name="address" value="{{ public_address }}" placeholder="https://boards.example.org" maxlength="500" size="34">
-  <button>Save</button>
-</form>
+{% if not public_address and boards|selectattr('share_link')|list %}
+<div class="muted" style="margin-bottom:10px">Secret links are copied without the site address: set it under <a href="/settings">Settings</a>.</div>
+{% endif %}
 <div class="card">
 {% if boards %}
 <table>
