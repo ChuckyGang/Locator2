@@ -220,10 +220,18 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('locator2.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('locator2.' + k, JSON.stringify(v)); } catch {} },
 };
-let themeName = store.get('theme', 'Classic'); if (!THEMES[themeName]) themeName = 'Classic';
-const urlTheme = new URLSearchParams(location.search).get('theme');     // ?theme=Green in a link
-if (THEMES[urlTheme]) themeName = urlTheme;
+// Colours: ?theme=Green in a link, else the visitor's own pick, else the site's default (set in the admin).
+const urlTheme = new URLSearchParams(location.search).get('theme');
+let themeName = THEMES[urlTheme] ? urlTheme : store.get('theme', null);
+if (!THEMES[themeName]) themeName = 'Classic';
 let theme = THEMES[themeName];
+let site = { heading: 'Locator2', intro: 'Pick a board to follow its nets and find its parts.' };
+function siteDefaults(cfg) {           // the admin's Settings: front page texts and the starting colours
+  site = Object.assign(site, cfg);
+  if (!THEMES[urlTheme] && !THEMES[store.get('theme', null)] && THEMES[cfg.theme]) { themeName = cfg.theme; theme = THEMES[themeName]; }
+  document.querySelector('#gallery h1').textContent = site.heading;
+  document.querySelector('#gallery header p').textContent = site.intro;
+}
 let custom = store.get('colors', {});          // per-layer colours the user picked, by layer name
 function themeColor(L) {
   return custom[L.name] || theme[L.name] || theme.inner[L.innerIdx % theme.inner.length];
@@ -949,7 +957,7 @@ function showSide() {
 
 function showList(list, missing) {
   document.body.classList.add('list');
-  document.title = 'Locator2';
+  document.title = site.heading;
   document.getElementById('gallery').hidden = false;
   if (missing) {
     const m = document.getElementById('gmissing');
@@ -1052,7 +1060,9 @@ async function load() {
   const q = new URLSearchParams(location.search);
   let slug = q.get('board');
   loading('Loading…');
-  const list = await (await fetch('api/boards')).json();
+  const [list, cfg] = await Promise.all([fetch('api/boards').then(r => r.json()),
+                                         fetch('api/site').then(r => r.ok ? r.json() : {}).catch(() => ({}))]);
+  siteDefaults(cfg);
   if (!slug && list.length === 1) slug = list[0].slug;
   // A secret board is not in the list: it opens only with the key from its link.
   let meta = list.find(b => b.slug === slug);
@@ -1124,7 +1134,7 @@ async function load() {
     tag.className = 'lcount'; tag.textContent = `${board.copperLayers} layers`;
     document.getElementById('title').appendChild(tag);
   }
-  document.title = `${board.name} · Locator2`;
+  document.title = `${board.name} · ${site.heading}`;
   const box = document.getElementById('layers');
   for (const L of layers) {
     const lab = document.createElement('label');

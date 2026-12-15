@@ -77,7 +77,19 @@ def settings(request: Request, msg: str = ""):
     if not logged_in(request):
         return redirect("/login")
     return templates.TemplateResponse(request, "settings.html", {
-        "msg": msg, "public_address": store.get_setting("public_address") or ""})
+        "msg": msg, "public_address": store.get_setting("public_address") or "",
+        "site": store.site_settings(), "defaults": store.SITE_DEFAULTS, "themes": store.THEMES})
+
+
+@app.post("/settings/site")
+def set_site(request: Request, heading: str = Form(""), intro: str = Form(""), theme: str = Form("")):
+    """The public front page's heading and line under it, and the colours a first-time visitor sees."""
+    if not logged_in(request):
+        return redirect("/login")
+    store.set_setting("site_heading", heading.strip()[:80])
+    store.set_setting("site_intro", intro.strip()[:300])
+    store.set_setting("site_theme", theme if theme in store.THEMES else "")
+    return redirect("/settings?msg=Saved.")
 
 
 @app.post("/settings/address")
@@ -266,6 +278,13 @@ def preview(request: Request):
     if not logged_in(request):
         return redirect("/login")
     return HTMLResponse((WEB / "index.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/site")
+def api_site(request: Request):
+    if not logged_in(request):
+        raise HTTPException(401, "not logged in")
+    return store.site_settings()
 
 
 @app.get("/api/boards")

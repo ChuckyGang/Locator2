@@ -114,7 +114,8 @@ Until a password is set, the admin login page says so and lets no one in.
 
 After logging in, open **Settings** and enter the public site's address
 (for example `https://boards.example.org`): secret board links are then copied
-whole, ready to send.
+whole, ready to send. The same page sets the front page heading, the line under
+it and the colours boards open in for first-time visitors.
 
 ### 5. The services
 

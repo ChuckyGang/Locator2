@@ -14,6 +14,18 @@
   <button class="primary">Save</button>
 </form>
 
+<h2>Front page and colours</h2>
+<form class="card settings" method="post" action="/settings/site">
+  <label><span>Heading</span>
+    <input type="text" name="heading" value="{{ site.heading }}" placeholder="{{ defaults.heading }}" maxlength="80" size="40"></label>
+  <label><span>Line under the heading</span>
+    <input type="text" name="intro" value="{{ site.intro }}" placeholder="{{ defaults.intro }}" maxlength="300" size="70"></label>
+  <label><span>Default colours</span>
+    <select name="theme">{% for t in themes %}<option{% if t == site.theme %} selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+  <div class="muted" style="margin-bottom:12px">Boards open in these colours for visitors who have not picked any. Colours a visitor picks are kept in their browser and win over this. Leave a text empty to go back to the standard one.</div>
+  <button class="primary">Save</button>
+</form>
+
 <h2>Admin password</h2>
 <form class="card settings" method="post" action="/settings/password">
   <label><span>Current password</span><input type="password" name="current" required autocomplete="current-password"></label>

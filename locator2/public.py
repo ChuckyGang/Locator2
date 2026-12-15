@@ -54,6 +54,11 @@ def schematic_url(b, key=""):
     return link
 
 
+@app.get("/api/site")
+def site():
+    return store.site_settings()
+
+
 @app.get("/api/boards")
 def boards():
     return [summary(b) for b in store.list_boards(public_only=True)]

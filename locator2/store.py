@@ -100,6 +100,20 @@ def session_secret():
     return s
 
 
+# The viewer's colour themes, as named in web/index.html (THEMES): keep the two lists alike.
+THEMES = ("Classic", "Green", "Grey", "Blue", "Light")
+SITE_DEFAULTS = {"heading": "Locator2", "intro": "Pick a board to follow its nets and find its parts.",
+                 "theme": "Classic"}
+
+
+def site_settings():
+    """What the public site shows on its front page, and the colours visitors start with."""
+    out = {k: get_setting("site_" + k) or v for k, v in SITE_DEFAULTS.items()}
+    if out["theme"] not in THEMES:
+        out["theme"] = SITE_DEFAULTS["theme"]
+    return out
+
+
 def set_password(password):
     salt = secrets.token_bytes(16)
     h = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26)
