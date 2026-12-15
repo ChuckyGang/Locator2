@@ -161,6 +161,15 @@ def prim_to_geom(p):
     raise TypeError(f"unhandled primitive {type(p).__name__}")
 
 
+SLIVER_WIDTH = 0.03     # mm: a region thinner than this on average is no copper anyone could etch
+
+
+def is_sliver(g):
+    """A filled region with next to no width, e.g. the seam of a plane outline that was not closed exactly.
+    Its mean width is twice its area over its perimeter; real copper is ten times wider."""
+    return g.length > 0 and 2 * g.area / g.length < SLIVER_WIDTH
+
+
 def layer_copper(path):
     """Return the final copper of a layer as a list of island polygons, and its pad shapes.
 
@@ -184,11 +193,15 @@ def layer_copper(path):
             copper = copper.difference(merged)
 
     flashes = []                # pad shapes: what a flash (D03) puts down, as opposed to drawn traces
+    slivers = 0
     for obj in gf.objects:
         shapes = []
         for p in obj.to_primitives("mm"):
             g = prim_to_geom(p)
             if g is None:
+                continue
+            if p.polarity_dark and isinstance(p, gp.ArcPoly) and is_sliver(g):
+                slivers += 1        # a hair of a region left by a conversion: it would short whatever it crosses
                 continue
             if p.polarity_dark != run_dark:
                 flush()
@@ -199,6 +212,8 @@ def layer_copper(path):
         if shapes and isinstance(obj, go.Flash):
             flashes.append(shapes[0] if len(shapes) == 1 else unary_union(shapes))
     flush()
+    if slivers:
+        print(f"  {Path(path).name}: {slivers} sliver region(s) left out", file=sys.stderr)
     if copper is None or copper.is_empty:
         return [], []
     polys = [g for g in shapely.get_parts(copper) if g.geom_type == "Polygon" and g.area > 1e-6]
