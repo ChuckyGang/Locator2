@@ -36,19 +36,36 @@ warnings.filterwarnings("ignore", category=SyntaxWarning)
 ARC_ERR = 0.01      # mm, max deviation when flattening arcs
 QUAD_SEGS = 8       # segments per quarter circle for round shapes
 DRILL_EXT = (".drl", ".xln", ".exc", ".drd")
+MAYBE_DRILL_EXT = (".ncd", ".nc", ".txt", ".xnc", ".tap", ".drd")      # drill files by their contents (PADS, Eagle, Altium)
+
+
+def is_drill(path):
+    """An Excellon drill file. PADS calls its drill drawing .drd (a Gerber) and the drill file .ncd,
+    Eagle and Altium write .txt: so the extensions that are not certain are told apart by the contents."""
+    ext = path.suffix.lower()
+    if ext not in DRILL_EXT and ext not in MAYBE_DRILL_EXT:
+        return False
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096).decode("latin-1")
+    except OSError:
+        return False
+    if re.search(r"%FS|%MO|^G04|^\*", head, re.M):      # a Gerber file: a drill drawing, not the holes
+        return False
+    return ext in DRILL_EXT or bool(re.search(r"^\s*(M48|T\d+C[\d.])", head, re.M))
 LAYER_PATTERNS = [      # (regex on lower-case file name, layer name or None for inner + group 1)
-    (r"copper[_-]?top|f[_.]cu|\.gtl$|\.cmp$|top[_-]?copper|top[_-]?layer|top[_-]?signal", "top"),
-    (r"copper[_-]?bottom|b[_.]cu|\.gbl$|\.sol$|bottom[_-]?copper|bottom[_-]?layer|bottom[_-]?signal", "bottom"),
+    (r"copper[_-]?top|f[_.]cu|\.gtl$|\.cmp$|top[_-]?copper|top[_-]?layer|top[_-]?signal|\.top$", "top"),
+    (r"copper[_-]?bottom|b[_.]cu|\.gbl$|\.sol$|bottom[_-]?copper|bottom[_-]?layer|bottom[_-]?signal|\.bot$", "bottom"),
     (r"copper[_-]?inner[_-]?(\d+)|in(?:ner)?[_-]?(\d+)[_.]cu|\.g(\d+)$|\.gp?(\d+)$|inner[_-]?(?:layer)?[_-]?(\d+)"
-     r"|(?:^|[_.-])in(\d+)\.\w+$", None),
+     r"|(?:^|[_.-])in(\d+)\.\w+$|\.in(\d+)$", None),          # .in2: PADS
     # An inner plane named after its supply, e.g. board_GND.gbr: numbered after the other inner layers.
-    (r"(?:^|[_.-])(?:gnd|ground|vcc|vdd|pwr|power|plane)\.(?:gbr|gbx|ger|art|pho)$", "plane"),
+    (r"(?:^|[_.-])(?:gnd|ground|vcc|vdd|pwr|power|plane)(?:_(?:ovv|vcc|gnd|plane))?\.(?:gbr|gbx|ger|art|pho)$", "plane"),
 ]
 
 
 def classify(filename):
     """Return 'top', 'bottom', 'innerN', 'plane' (an inner layer without a number) or None for a file name."""
-    n = filename.lower()
+    n = filename.lower().replace(" ", "_")
     if n.endswith(DRILL_EXT) or silk_side(n) or re.search(r"mask|paste|outline|silk", n):
         return None
     for pat, name in LAYER_PATTERNS:
@@ -56,6 +73,63 @@ def classify(filename):
         if m:
             return name or "inner" + next(g for g in m.groups() if g)
     return None
+
+
+def read_holes(ex):
+    out = []
+    for o in ex.objects:
+        if not hasattr(o, "x"):
+            continue        # routed slots: not handled yet
+        diameter = o.aperture.unit.convert_to("mm", o.aperture.diameter)   # converted() leaves the tool size alone
+        o = o.converted("mm")
+        out.append((o.x, o.y, diameter))
+    return out
+
+
+def open_drill(path, pad_layers):
+    """The holes of an Excellon file as (x, y, diameter) in mm.
+
+    A file without a header (PADS .ncd: tools defined among the holes) does not say its units or number
+    format, and may use another origin than the Gerbers: the usual formats are tried, each shifted onto
+    the copper pads, and the one that puts most holes on a pad is taken."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            holes = read_holes(ExcellonFile.open(path))
+        if holes:
+            return holes
+    except Exception:
+        pass
+    from gerbonara.cam import FileSettings
+    from gerbonara.utils import MM, Inch
+    pads = [(c.x, c.y) for shapes in pad_layers for g in shapes if g is not None and not g.is_empty for c in [g.centroid]]
+    text = path.read_text(encoding="latin-1").replace("\r", "")
+    tools, body = {}, []
+    for line in text.splitlines():
+        m = re.match(r"\s*T(\d+)C([\d.]+)", line)
+        if m:
+            tools[m.group(1)] = m.group(2)
+            body.append(f"T{m.group(1)}")
+        elif line.strip() not in ("%", "M48"):
+            body.append(line)
+    text = "\n".join(["M48", *[f"T{t}C{d}" for t, d in tools.items()], "%", *body]) + "\n"
+    best = None
+    for unit, fmt in ((Inch, (2, 4)), (Inch, (3, 3)), (MM, (3, 3)), (MM, (4, 2)), (Inch, (2, 3))):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                holes = read_holes(ExcellonFile.from_string(text, filename=str(path),
+                                                            settings=FileSettings(unit=unit, number_format=fmt)))
+        except Exception:
+            continue
+        if not holes or not pads:
+            continue
+        dx, dy, matched = align_offset([(x, y) for x, y, _ in holes], pads, tol=0.1)
+        if best is None or matched > best[0]:
+            best = (matched, [(x + dx, y + dy, d) for x, y, d in holes])
+    if best is None or best[0] < 0.5:
+        raise ValueError(f"{path.name}: a drill file without a header, whose holes match no copper")
+    return best[1]
 
 
 def prim_to_geom(p):
@@ -189,8 +263,8 @@ def align_offset(pads, holes, tol=0.05):
 
 
 SILK_PATTERNS = [
-    (r"silk(?:screen)?[_-]?top|f[_.]silk|\.gto$|top[_-]?silk|\.plc$", "top"),
-    (r"silk(?:screen)?[_-]?bot|b[_.]silk|\.gbo$|bottom[_-]?silk|\.pls$", "bottom"),
+    (r"silk(?:screen)?[_-]?top|f[_.]silk|\.gto$|top[_-]?silk|\.plc$|\.sst$", "top"),       # .sst/.ssb: PADS
+    (r"silk(?:screen)?[_-]?bot|b[_.]silk|\.gbo$|bottom[_-]?silk|\.pls$|\.ssb$", "bottom"),
 ]
 
 
@@ -204,20 +278,20 @@ def component_entry(c, box, dx, dy, approx):
 
 
 MASK_PATTERNS = [
-    (r"(?:solder)?mask[_-]?top|f[_.]mask|\.gts$|top[_-]?(?:solder)?mask|\.stc$", "top"),
-    (r"(?:solder)?mask[_-]?bot|b[_.]mask|\.gbs$|bottom[_-]?(?:solder)?mask|\.sts$", "bottom"),
+    (r"(?:solder)?mask[_-]?top|f[_.]mask|\.gts$|top[_-]?(?:solder)?mask|\.stc$|\.smt$", "top"),        # .smt/.smb: PADS
+    (r"(?:solder)?mask[_-]?bot|b[_.]mask|\.gbs$|bottom[_-]?(?:solder)?mask|\.sts$|\.smb$", "bottom"),
 ]
 
 
 def mask_side(filename):
-    n = filename.lower()
+    n = filename.lower().replace(" ", "_")
     if re.search(r"smd[_-]?mask|paste|stencil|\.gtp$|\.gbp$", n):     # paste stencil (Sprint Layout: "SMD mask")
         return None
     return next((side for pat, side in MASK_PATTERNS if re.search(pat, n)), None)
 
 
 def silk_side(filename):
-    n = filename.lower()
+    n = filename.lower().replace(" ", "_")
     return next((side for pat, side in SILK_PATTERNS if re.search(pat, n)), None)
 
 
@@ -377,15 +451,9 @@ def main(src, out, silk_out=None, pads_only=False):
     # Drill holes join every island they touch, on all layers.
     holes = list(kc["holes"]) if kc else []
     for f in sorted(src.iterdir()):
-        if kc or f.suffix.lower() not in DRILL_EXT:
+        if kc or not is_drill(f):
             continue
-        ex = ExcellonFile.open(f)
-        for o in ex.objects:
-            if not hasattr(o, "x"):
-                continue        # routed slots: not handled yet
-            diameter = o.aperture.unit.convert_to("mm", o.aperture.diameter)   # converted() leaves the tool size alone
-            o = o.converted("mm")
-            holes.append((o.x, o.y, diameter))
+        holes += open_drill(f, flashes)
     trees = [STRtree(polys) if polys else None for polys in per_layer]
     for polys in per_layer:
         for p in polys:
@@ -483,7 +551,7 @@ def main(src, out, silk_out=None, pads_only=False):
     sources = [kfile] if kc else (
         [f for f in sorted(src.iterdir()) if f.suffix.lower() == ".lay6"] +
         [f for f in sorted(src.iterdir()) if f.is_file() and f.suffix.lower() not in (".lay6", ".kicad_pcb")
-         and not classify(f.name) and not silk_side(f.name) and f.suffix.lower() not in DRILL_EXT
+         and not classify(f.name) and not silk_side(f.name) and not is_drill(f)
          and (ipc356.looks_like(f) or boardview.looks_like(f))])
     for f in sources:
         if kc:
