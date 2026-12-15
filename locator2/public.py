@@ -1,10 +1,13 @@
 """Public, read-only site: board list, board geometry and the viewer page."""
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import store
 
@@ -44,7 +47,9 @@ def summary(b, key=""):
             "protected": bool(b["protected"]), "url": b["url"] or "", "description": b["description"] or "",
             # the real stack-up, also for protected boards that publish only two layers
             "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]")),
-            "schematic": schematic_url(b, key)}
+            "schematic": schematic_url(b, key),
+            # a link to the board's export, when the admin allows downloads
+            "download": f"api/boards/{b['slug']}/download" + (f"?key={key}" if key else "") if b["downloadable"] else ""}
 
 
 def schematic_url(b, key=""):
@@ -106,6 +111,30 @@ def thumbnail(slug: str, key: str = ""):
         raise HTTPException(404, "this board has no picture yet")
     return FileResponse(path, media_type=store.FILE_TYPES.get(path.suffix[1:], "image/png"),
                         headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/boards/{slug}/download")
+def download(slug: str, key: str = ""):
+    """The board as a Locator2 export, for another site to import: full for boards shown with traces,
+    pads only (a repair export) for protected ones. Only for boards the admin made downloadable."""
+    b = store.get_board(board(slug, key)["slug"])
+    if not b["downloadable"]:
+        raise HTTPException(404, "this board cannot be downloaded")
+    return export_response(slug)
+
+
+def export_response(slug):
+    fd, path = tempfile.mkstemp(suffix=".zip", dir=store.DATA)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            name = store.export_download(slug, fh)
+    except Exception as e:
+        os.unlink(path)
+        if isinstance(e, ValueError):
+            raise HTTPException(503, str(e))
+        raise
+    return FileResponse(path, media_type="application/zip", filename=name,
+                        background=BackgroundTask(os.unlink, path))
 
 
 @app.get("/api/boards/{slug}/schematic")

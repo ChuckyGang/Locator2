@@ -293,7 +293,8 @@ def api_boards(request: Request):
         raise HTTPException(401, "not logged in")
     return [{"slug": b["slug"], "title": b["title"], "width": b["width"], "height": b["height"],
              "copper_layers": b["copper_layers"] or 0, "url": b["url"] or "",
-             "description": b["description"] or "", "schematic": store.schematic_link(b)}
+             "description": b["description"] or "", "schematic": store.schematic_link(b),
+             "download": f"api/boards/{b['slug']}/download" if b["downloadable"] else ""}
             for b in store.list_boards() if b["status"] == "ready"]
 
 
@@ -305,6 +306,23 @@ def api_board_schematic(request: Request, slug: str):
         raise HTTPException(404, "not found")
     return FileResponse(path, media_type=store.FILE_TYPES[path.suffix[1:]],
                         filename=b["schematic_name"] or f"{slug}-schematic{path.suffix}", content_disposition_type="inline")
+
+
+@app.get("/api/boards/{slug}/download")
+def api_board_download(request: Request, slug: str):
+    """What a visitor gets from the public site's Download link, for trying it from the preview."""
+    ready_board(request, slug)
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            name = store.export_download(slug, fh)
+    except Exception as e:
+        os.unlink(path)
+        if isinstance(e, ValueError):
+            raise HTTPException(503, str(e))
+        raise
+    return FileResponse(path, media_type="application/zip", filename=name,
+                        background=BackgroundTask(os.unlink, path))
 
 
 @app.get("/api/boards/{slug}/{what}")
@@ -404,6 +422,8 @@ def board_action(request: Request, slug: str, action: str, title: str = Form("")
             store.start_processing(slug)
         elif action == "visibility" and visibility in ("0", "1", "2"):
             store.update_board(slug, public=int(visibility))
+        elif action == "download":
+            store.update_board(slug, downloadable=not b["downloadable"])
         elif action == "newkey" and b["public"] == store.SECRET:
             store.new_share_key(slug)
         elif action == "rename" and title.strip():

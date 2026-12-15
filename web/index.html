@@ -158,6 +158,7 @@
   <div id="links" hidden>
     <a id="project" target="_blank" rel="noopener noreferrer" hidden>Project page ↗</a>
     <a id="schem" target="_blank" rel="noopener noreferrer" hidden>Schematics ↗</a>
+    <a id="dload" download hidden title="The board as a Locator2 export: keep it, or import it on another Locator2 site">Download ⤓</a>
   </div>
   <div id="layers"></div>
   <label id="themerow" hidden>Colours <select id="theme"></select></label>
@@ -989,8 +990,8 @@ function showList(list, missing) {
     }
     open.append(pic, body);
     card.appendChild(open);
-    const links = [[/^https?:\/\//i.test(b.url || '') && b.url, 'Project page ↗'], [b.schematic, 'Schematics ↗']]
-      .filter(([href]) => href);
+    const links = [[/^https?:\/\//i.test(b.url || '') && b.url, 'Project page ↗'], [b.schematic, 'Schematics ↗'],
+                   [b.download, 'Download ⤓']].filter(([href]) => href);
     if (links.length) {
       const foot = document.createElement('div'); foot.className = 'foot';
       for (const [href, text] of links) {
@@ -1079,6 +1080,10 @@ async function load() {
   if (meta.schematic) {
     const sl = document.getElementById('schem');
     sl.href = meta.schematic; sl.hidden = false; document.getElementById('links').hidden = false;
+  }
+  if (meta.download) {
+    const dl = document.getElementById('dload');
+    dl.href = meta.download; dl.hidden = false; document.getElementById('links').hidden = false;
   }
   const what = `Downloading ${meta.title}…`;
   board = await fetchJSON(`api/boards/${encodeURIComponent(slug)}/geometry${KEYQ}`, what);

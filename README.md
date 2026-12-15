@@ -52,6 +52,10 @@ else does this pin go?", but it works for any board you have Gerbers for.
     Gerbers or layout files in it, so the receiving site cannot show traces or
     turn the board back into a full one, whatever it does. Good for sharing
     repair data without sharing manufacturing data.
+  - *Download for visitors* (off by default, per board): visitors get a
+    Download link and can keep the board or import it on their own Locator2
+    site, so the data never depends on one site staying up. A board shown with
+    traces gives its full export; a protected board only its repair export.
 
 ## Installation
 

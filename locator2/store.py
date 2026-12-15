@@ -51,7 +51,9 @@ ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  # imported from a repair export: published data only, no source files, cannot be reprocessed
                  "sealed": "INTEGER NOT NULL DEFAULT 0",
                  "schematic_url": "TEXT", "schematic_name": "TEXT",
-                 "share_key": "TEXT"}          # the key in a secret board's link
+                 "share_key": "TEXT",          # the key in a secret board's link
+                 # visitors may download the board as an export, so it can live on at other sites
+                 "downloadable": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def clean_url(url):
@@ -530,6 +532,22 @@ def export_repair(slug, fileobj):
             shutil.rmtree(work, ignore_errors=True)
 
 
+def export_download(slug, fileobj):
+    """The export a visitor downloads when the board allows it: what the site shows, nothing more.
+    A board shown with full copper gives its full export; a protected or sealed board only a repair
+    export made from its published pads-only file. Returns the file name to offer."""
+    b = get_board(slug)
+    if b["status"] != "ready":
+        raise ValueError("the board is being processed; try again in a moment")
+    if b["sealed"] or (b["protected"] and b["copper_layers"]):
+        if not is_pads_only(geometry_path(slug)):       # just switched to protected: wait for the new file
+            raise ValueError("the board is being processed; try again in a moment")
+        export_repair(slug, fileobj)
+        return f"{slug}.repair.locator2.zip"
+    export_board(slug, fileobj)
+    return f"{slug}.locator2.zip"
+
+
 def import_repair(z, manifest, title):
     names = set(z.namelist())
     if "geometry.json.gz" not in names:
@@ -623,8 +641,11 @@ def delete_board(slug):
     shutil.rmtree(BOARDS / slug, ignore_errors=True)
 
 
-def update_board(slug, title=None, public=None, protected=None, url=None, description=None, schematic_url=None):
+def update_board(slug, title=None, public=None, protected=None, url=None, description=None, schematic_url=None,
+                 downloadable=None):
     with db() as con:
+        if downloadable is not None:
+            con.execute("UPDATE boards SET downloadable=? WHERE slug=?", (1 if downloadable else 0, slug))
         if schematic_url is not None:
             con.execute("UPDATE boards SET schematic_url=? WHERE slug=?", (clean_url(schematic_url) or None, slug))
         if url is not None:

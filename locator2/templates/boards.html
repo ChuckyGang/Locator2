@@ -101,6 +101,9 @@
           <option value="1"{% if b.public == 1 %} selected{% endif %}>Public</option>
         </select>
       </form>
+      <form method="post" action="/boards/{{ b.slug }}/download" style="display:block;margin-top:6px">
+        <button title="{{ 'Visitors can download this board as a Locator2 export, to keep it or put it on their own site. ' }}{{ 'Pads only (repair export): the traces never leave this site.' if b.protected or b.sealed else 'Full export: the board files, as the site shows them with traces.' }} Click to switch.">Download: {{ 'on' if b.downloadable else 'off' }}{% if b.downloadable %} ({{ 'pads only' if (b.protected or b.sealed) and b.copper_layers else 'full' }}){% endif %}</button>
+      </form>
       {% if b.share_link %}
       <div class="share">
         <input type="text" readonly value="{{ b.share_link }}" onclick="this.select()" title="{{ b.share_link }}">
