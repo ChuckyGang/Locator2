@@ -62,8 +62,8 @@
   #cinfo:not(:empty) { padding-top: 8px; border-top: 1px solid #2c3238; }
   #cinfo b { color: #7fe9ff; }
   #cinfo .dim { color: #6c757d; font-size: 12px; }
-  #cinfo button.schem { display: block; width: 100%; margin-top: 8px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
-  #cinfo button.schem:hover { background: #24406a; }
+  #schbtn { display: block; width: 100%; margin-top: 6px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
+  #schbtn:hover { background: #24406a; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
   .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
   .chip:hover { background: #17404a; color: #9ff0ff; }
@@ -175,6 +175,7 @@
   <label id="multirow" hidden title="Each click adds a net in a colour of its own; click a lit net again to drop it. Ctrl+click does the same with the box off."><input type="checkbox" id="multi">Multiclick <span class="dim">(or Ctrl+click)</span></label>
   <input id="csearch" list="complistdl" placeholder="Find component, e.g. D191…" autocomplete="off" hidden>
   <datalist id="complistdl"></datalist>
+  <button id="schbtn" hidden></button>
   <div id="info">Click a pad, hole or trace.</div>
   <details id="compbox" hidden>
     <summary>Components <span class="n" id="compcount"></span></summary>
@@ -728,7 +729,17 @@ function renderComps() {
   showDoneCount();
   renderCompInfo();
 }
+function renderSchemBtn() {      // the part picked is in the schematic PDF: a button, under the search box, that opens it there
+  const btn = document.getElementById('schbtn'), c = compSel && compSel.one, names = c ? schemNames(c) : [];
+  btn.hidden = !names.length;
+  if (!names.length) return;
+  const n = names.reduce((t, k) => t + schem.get(k.toUpperCase()), 0);
+  btn.textContent = `Show ${c.n} in schematics ↗`;
+  btn.title = `Open the schematics at ${c.n}, in a window of its own` + (n > 1 ? ` (drawn in ${n} places)` : '');
+  btn.onclick = () => openSchematic(c.n, names.filter(k => k !== c.n));
+}
 function renderCompInfo() {
+  renderSchemBtn();
   const el = document.getElementById('cinfo');
   if (!compSel) { el.innerHTML = ''; return; }
   const side = view.flip ? 'b' : 't';
@@ -740,15 +751,6 @@ function renderCompInfo() {
       `<br><span class="dim">${esc([c.v, c.p].filter(Boolean).join(' · ') || 'no value')}</span>` +
       `<label class="tick"><input type="checkbox"${isDone(c) ? ' checked' : ''}>Populated</label>`;
     el.querySelector('label.tick input').onchange = e => setDone(c, e.target.checked);
-    const names = schemNames(c);
-    if (names.length) {             // the part is in the schematic PDF: a button that opens it there
-      const n = names.reduce((t, k) => t + schem.get(k.toUpperCase()), 0), btn = document.createElement('button');
-      btn.className = 'schem';
-      btn.textContent = n > 1 ? `Show in schematics (${n} places) ↗` : 'Show in schematics ↗';
-      btn.title = 'Open the schematics at this part, in a window of its own';
-      btn.onclick = () => openSchematic(c.n, names.filter(n => n !== c.n));
-      el.appendChild(btn);
-    }
     if (ADMIN) compEditor(c, el);
     return;
   }
