@@ -866,11 +866,13 @@ function drawPicks() {          // the picked pads, ringed, with the pin number 
   pickPads.forEach((p, i) => {
     const [ax, ay] = toScreen(p.x - p.w / 2, p.y - p.h / 2), [bx, by] = toScreen(p.x + p.w / 2, p.y + p.h / 2);
     const x0 = Math.min(ax, bx) - 2, y0 = Math.min(ay, by) - 2, w = Math.abs(bx - ax) + 4, h = Math.abs(by - ay) + 4;
+    ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(x0, y0, w, h);      // covers the net name printed in the pad
     ctx.lineWidth = i === 0 ? 3 : 2; ctx.strokeStyle = i === 0 ? '#ff3b6b' : '#39e6ff';
     ctx.strokeRect(x0, y0, w, h);
-    const f = Math.max(10, Math.min(16, Math.min(w, h) * 0.6));
-    ctx.font = `700 ${f}px sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff';
-    ctx.strokeText(nums[i], x0 + w / 2, y0 - f * 0.7); ctx.fillText(nums[i], x0 + w / 2, y0 - f * 0.7);
+    // the number inside the pad, as big as fits (never below 9 px, so it stays readable on tiny pads)
+    const f = Math.max(9, Math.min(18, h * 0.75, w * 0.9 / (nums[i].length * 0.62)));
+    ctx.font = `700 ${f}px sans-serif`; ctx.lineWidth = Math.max(2, f / 5); ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff';
+    ctx.strokeText(nums[i], x0 + w / 2, y0 + h / 2); ctx.fillText(nums[i], x0 + w / 2, y0 + h / 2);
   });
 }
 function refreshNetList() {
