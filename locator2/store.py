@@ -228,6 +228,11 @@ def schematic_file(slug):
     return _given_file(slug, "schematic")
 
 
+def schematic_pdf(slug):
+    path = schematic_file(slug)
+    return path if path is not None and path.suffix == ".pdf" else None
+
+
 def _save_given(slug, stem, data, allowed, limit, what):
     kind = sniff(data[:16])
     if kind not in allowed:
@@ -251,6 +256,7 @@ def save_schematic(slug, data, filename=""):
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", Path(filename or "").name)[:100]
     with db() as con:
         con.execute("UPDATE boards SET schematic_name=? WHERE slug=?", (name or None, slug))
+    schematic_index(slug, rebuild=True)
 
 
 def remove_given(slug, stem):
@@ -258,6 +264,7 @@ def remove_given(slug, stem):
     if path is not None:
         path.unlink()
     if stem == "schematic":
+        (BOARDS / slug / SCHEMATIC_INDEX).unlink(missing_ok=True)
         with db() as con:
             con.execute("UPDATE boards SET schematic_name=NULL WHERE slug=?", (slug,))
 
@@ -267,6 +274,29 @@ def schematic_link(b, prefix="api/boards/"):
     if schematic_file(b["slug"]) is not None:
         return f"{prefix}{b['slug']}/schematic"
     return b.get("schematic_url") or ""
+
+
+SCHEMATIC_INDEX = "schematic-index.json"
+
+
+def schematic_index(slug, rebuild=False):
+    """The file telling where the part names are printed in the board's schematic PDF (see schindex.py):
+    made when the PDF is uploaded, or the first time it is asked for. None when there is no PDF."""
+    pdf = schematic_pdf(slug)
+    out = BOARDS / slug / SCHEMATIC_INDEX
+    if pdf is None:
+        out.unlink(missing_ok=True)
+        return None
+    if rebuild or not out.exists() or out.stat().st_mtime < pdf.stat().st_mtime:
+        from . import schindex
+        try:
+            idx = schindex.build(pdf)
+        except Exception as e:          # a PDF it cannot read: no parts to show, the file itself still opens
+            idx = {"pages": [], "refs": {}, "error": str(e)[:200]}
+        tmp = out.with_name(f"{out.name}.{secrets.token_hex(4)}")      # two visitors may build it at once
+        tmp.write_text(json.dumps(idx, separators=(",", ":")))
+        tmp.replace(out)
+    return out
 
 
 def _export_given(slug, z, manifest):

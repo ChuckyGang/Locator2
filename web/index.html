@@ -62,6 +62,8 @@
   #cinfo:not(:empty) { padding-top: 8px; border-top: 1px solid #2c3238; }
   #cinfo b { color: #7fe9ff; }
   #cinfo .dim { color: #6c757d; font-size: 12px; }
+  #cinfo button.schem { display: block; width: 100%; margin-top: 8px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
+  #cinfo button.schem:hover { background: #24406a; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
   .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
   .chip:hover { background: #17404a; color: #9ff0ff; }
@@ -738,6 +740,15 @@ function renderCompInfo() {
       `<br><span class="dim">${esc([c.v, c.p].filter(Boolean).join(' · ') || 'no value')}</span>` +
       `<label class="tick"><input type="checkbox"${isDone(c) ? ' checked' : ''}>Populated</label>`;
     el.querySelector('label.tick input').onchange = e => setDone(c, e.target.checked);
+    const names = schemNames(c);
+    if (names.length) {             // the part is in the schematic PDF: a button that opens it there
+      const n = names.reduce((t, k) => t + schem.get(k.toUpperCase()), 0), btn = document.createElement('button');
+      btn.className = 'schem';
+      btn.textContent = n > 1 ? `Show in schematics (${n} places) ↗` : 'Show in schematics ↗';
+      btn.title = 'Open the schematics at this part, in a window of its own';
+      btn.onclick = () => openSchematic(c.n, names.filter(n => n !== c.n));
+      el.appendChild(btn);
+    }
     if (ADMIN) compEditor(c, el);
     return;
   }
@@ -750,6 +761,24 @@ function renderCompInfo() {
     `<span class="chip${isDone(c) ? ' done' : ''}" data-name="${esc(c.n)}" title="${esc(c.v)} ${esc(c.p)}">${esc(c.n)}</span>`).join(' ')}` +
     `${sorted.length > 200 ? ` <span class="dim">+${sorted.length - 200} more</span>` : ''}</div>`;
   el.innerHTML = html;
+}
+// The schematics: where each part name is printed in the PDF, upper-cased name -> how many times.
+let schem = null, schemWin = null;
+function schemNames(c) {        // the part's own name, and its gates (U12A, U12B) when no part is called that
+  if (!schem) return [];
+  const own = c.n.toUpperCase(), names = schem.has(own) ? [c.n] : [];
+  for (const L of 'ABCDEFGH') {
+    const g = own + L;
+    if (schem.has(g) && !board.components.some(o => o.n.toUpperCase() === g)) names.push(c.n + L);
+  }
+  return names;
+}
+function openSchematic(name, also) {
+  // One window for the schematics: a part asked for later moves the one open (only its hash changes, no reload).
+  const url = `schematic.html?board=${encodeURIComponent(board.slug)}${KEY ? '&key=' + encodeURIComponent(KEY) : ''}` +
+              `#ref=${encodeURIComponent(name)}${also.length ? '&also=' + encodeURIComponent(also.join(',')) : ''}&t=${Date.now()}`;
+  if (schemWin && !schemWin.closed) { try { schemWin.location.replace(url); schemWin.focus(); return; } catch {} }
+  schemWin = window.open(url, 'locator2-schematics');
 }
 function selectComps(cat, group) {
   compFocus = null;
@@ -1080,6 +1109,13 @@ async function load() {
   if (meta.schematic) {
     const sl = document.getElementById('schem');
     sl.href = meta.schematic; sl.hidden = false; document.getElementById('links').hidden = false;
+  }
+  if (meta.schematic_index) {
+    fetch(`api/boards/${encodeURIComponent(slug)}/schematic-index${KEYQ}`).then(r => r.ok ? r.json() : null).then(idx => {
+      if (!idx) return;
+      schem = new Map(Object.entries(idx.refs).map(([k, v]) => [k.toUpperCase(), v.length]));
+      renderCompInfo();
+    }).catch(() => {});
   }
   if (meta.download) {
     const dl = document.getElementById('dload');

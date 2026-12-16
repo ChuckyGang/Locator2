@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
@@ -294,6 +295,7 @@ def api_boards(request: Request):
     return [{"slug": b["slug"], "title": b["title"], "width": b["width"], "height": b["height"],
              "copper_layers": b["copper_layers"] or 0, "url": b["url"] or "",
              "description": b["description"] or "", "schematic": store.schematic_link(b),
+             "schematic_index": bool(store.schematic_pdf(b["slug"])),
              "download": f"api/boards/{b['slug']}/download" if b["downloadable"] else ""}
             for b in store.list_boards() if b["status"] == "ready"]
 
@@ -306,6 +308,26 @@ def api_board_schematic(request: Request, slug: str):
         raise HTTPException(404, "not found")
     return FileResponse(path, media_type=store.FILE_TYPES[path.suffix[1:]],
                         filename=b["schematic_name"] or f"{slug}-schematic{path.suffix}", content_disposition_type="inline")
+
+
+@app.get("/api/boards/{slug}/schematic-index")
+def api_board_schematic_index(request: Request, slug: str):
+    ready_board(request, slug)
+    path = store.schematic_index(slug)
+    if path is None:
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="application/json")
+
+
+app.mount("/vendor", StaticFiles(directory=WEB / "vendor"), name="vendor")     # pdf.js, for the schematic viewer
+
+
+@app.get("/schematic.html")
+def schematic_page(request: Request):
+    """The schematic viewer the board viewer opens at a part, with the same /api routes as /view."""
+    if not logged_in(request):
+        return redirect("/login")
+    return HTMLResponse((WEB / "schematic.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/boards/{slug}/download")

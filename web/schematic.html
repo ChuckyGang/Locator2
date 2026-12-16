@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schematics · Locator2</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #2a2f35; color: #d8dce0;
+               font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #bar { position: absolute; top: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; align-items: center;
+         gap: 6px 14px; padding: 8px 12px; background: rgba(24,27,31,.95); border-bottom: 1px solid #2c3238; z-index: 2; }
+  #bar h1 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+  .grp { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  button { background: #252a30; color: #d8dce0; border: 1px solid #3a424a; border-radius: 6px; padding: 3px 9px;
+           font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: #2f363d; }
+  button:disabled { opacity: .4; cursor: default; }
+  input { background: #101214; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 3px 8px;
+          font: inherit; width: 130px; }
+  a { color: #7fb2ff; text-decoration: none; }
+  #part b { color: #ff5fb0; }
+  .dim { color: #8b949e; }
+  #c { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; touch-action: none; cursor: grab; }
+  #c.drag { cursor: grabbing; }
+  #msg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 14px 20px;
+         background: rgba(23,26,30,.92); border: 1px solid #3a424a; border-radius: 10px; text-align: center; }
+  #msg.err { border-color: #a04040; color: #ff8f8f; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <h1 id="title">Schematics</h1>
+  <span class="grp" id="part" hidden></span>
+  <span class="grp"><button id="pprev" title="Previous page (Page Up)">‹</button>
+    <span id="pno">–</span><button id="pnext" title="Next page (Page Down)">›</button></span>
+  <span class="grp"><input id="find" list="names" placeholder="Find part, e.g. U12" autocomplete="off">
+    <datalist id="names"></datalist></span>
+  <span class="grp"><button id="fit" title="The whole page (Home)">Fit page</button>
+    <a id="pdf" target="_blank">PDF ↗</a></span>
+</div>
+<canvas id="c"></canvas>
+<div id="msg">Loading the schematics…</div>
+<script type="module">
+import * as pdfjs from './vendor/pdfjs/pdf.min.mjs';
+pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdfjs/pdf.worker.min.mjs';
+
+const q = new URLSearchParams(location.search);
+const SLUG = q.get('board') || '', KEY = q.get('key') || '';
+const KEYQ = KEY ? '?key=' + encodeURIComponent(KEY) : '';
+const API = `api/boards/${encodeURIComponent(SLUG)}`;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d'), bar = document.getElementById('bar');
+const msg = document.getElementById('msg');
+const HI = '#e6007a';
+
+let pdf, index = { pages: [], refs: {} }, upper = new Map();     // index names by upper case
+let pno = 0, page = null, vp1 = null;           // the page shown (0-based), its pdf.js page and unscaled viewport
+let view = { s: 1, x: 0, y: 0 };                // CSS pixels per PDF point, and where the page's top left is
+let shot = null, task = null, timer = 0;        // the last finished rendering, the one under way
+let part = null;                                // { name, hits: [[page, x0, y0, x1, y1]], at }
+let pulse = 0;
+
+function say(text, err) { msg.textContent = text; msg.hidden = !text; msg.classList.toggle('err', !!err); }
+
+function resize() {
+  const top = bar.offsetHeight, dpr = devicePixelRatio || 1;
+  cv.style.top = top + 'px'; cv.style.height = `calc(100% - ${top}px)`;
+  cv.width = Math.round(cv.clientWidth * dpr); cv.height = Math.round(cv.clientHeight * dpr);
+  draw(); later();
+}
+
+// ---- drawing: the last rendering moved and scaled at once, a sharp one a moment after ----
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#2a2f35'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (!vp1) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const { s, x, y } = view, w = vp1.width * s, h = vp1.height * s;
+  ctx.fillStyle = '#fff'; ctx.fillRect(x, y, w, h);
+  if (shot && shot.pno === pno) {
+    const k = s / shot.s;
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    ctx.drawImage(shot.canvas, x - shot.x * k, y - shot.y * k, shot.w * k, shot.h * k);
+    ctx.restore();
+  }
+  drawHits();
+}
+function onPage(hit) {          // a hit's box (PDF points, from the bottom left) on the page as shown, in points from the top left
+  return [...vp1.convertToViewportPoint(hit[1], hit[2]), ...vp1.convertToViewportPoint(hit[3], hit[4])];
+}
+function hitRect(hit) {
+  const [a, b, c, d] = onPage(hit);
+  const { s, x, y } = view, pad = 3;
+  return [x + Math.min(a, c) * s - pad, y + Math.min(b, d) * s - pad, Math.abs(c - a) * s + 2 * pad, Math.abs(d - b) * s + 2 * pad];
+}
+function drawHits() {
+  if (!part) return;
+  part.hits.forEach((hit, i) => {
+    if (hit[0] !== pno) return;
+    const [rx, ry, rw, rh] = hitRect(hit), cur = i === part.at;
+    ctx.fillStyle = cur ? 'rgba(230,0,122,.18)' : 'rgba(230,0,122,.08)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.lineWidth = cur ? 3 : 1.5; ctx.strokeStyle = cur ? HI : 'rgba(230,0,122,.6)';
+    ctx.strokeRect(rx, ry, rw, rh);
+    if (cur && pulse) {             // a ring closing in on the part, so the eye finds it
+      const t = Math.min(1, (performance.now() - pulse) / 900), r = (1 - t) * 160 + Math.max(rw, rh) / 2 + 6;
+      ctx.beginPath(); ctx.arc(rx + rw / 2, ry + rh / 2, r, 0, 2 * Math.PI);
+      ctx.lineWidth = 3; ctx.strokeStyle = `rgba(230,0,122,${1 - t})`; ctx.stroke();
+    }
+  });
+}
+function animate() {
+  draw();
+  if (pulse && performance.now() - pulse < 900) requestAnimationFrame(animate); else { pulse = 0; draw(); }
+}
+
+function later() { clearTimeout(timer); timer = setTimeout(render, 90); }
+async function render() {
+  if (!page) return;
+  if (task) task.cancel();
+  const dpr = devicePixelRatio || 1, s = view.s, x = view.x, y = view.y, at = pno;
+  const canvas = document.createElement('canvas');
+  canvas.width = cv.width; canvas.height = cv.height;
+  const viewport = page.getViewport({ scale: s * dpr, offsetX: x * dpr, offsetY: y * dpr });
+  task = page.render({ canvas, viewport });
+  try { await task.promise; } catch { return; }      // cancelled: a newer one is coming
+  task = null;
+  if (at !== pno) return;
+  shot = { canvas, pno: at, s, x, y, w: cv.clientWidth, h: cv.clientHeight };     // the view it was made for
+  draw();
+}
+
+// ---- where to look ----
+function fitScale() { return Math.min(cv.clientWidth / vp1.width, cv.clientHeight / vp1.height) * 0.96; }
+function fitPage() {
+  const s = fitScale();
+  view = { s, x: (cv.clientWidth - vp1.width * s) / 2, y: (cv.clientHeight - vp1.height * s) / 2 };
+  draw(); later();
+}
+function clampView() {
+  const W = cv.clientWidth, H = cv.clientHeight, w = vp1.width * view.s, h = vp1.height * view.s, m = 60;
+  view.x = w + 2 * m < W ? (W - w) / 2 : Math.min(m, Math.max(W - w - m, view.x));
+  view.y = h + 2 * m < H ? (H - h) / 2 : Math.min(m, Math.max(H - h - m, view.y));
+}
+function zoomAt(px, py, f) {
+  const s = Math.min(40, Math.max(fitScale() * 0.5, view.s * f)), k = s / view.s;
+  view = { s, x: px - (px - view.x) * k, y: py - (py - view.y) * k };
+  clampView(); draw(); later();
+}
+async function showPage(n, fit = true) {
+  n = Math.max(0, Math.min(pdf.numPages - 1, n));
+  if (n !== pno || !page) {
+    pno = n; shot = null;
+    page = await pdf.getPage(n + 1);
+    if (pno !== n) return;
+    vp1 = page.getViewport({ scale: 1 });
+  }
+  document.getElementById('pno').textContent = `Page ${n + 1} of ${pdf.numPages}`;
+  document.getElementById('pprev').disabled = n === 0;
+  document.getElementById('pnext').disabled = n === pdf.numPages - 1;
+  if (fit) fitPage();
+}
+async function showHit(i) {
+  part.at = (i + part.hits.length) % part.hits.length;
+  const hit = part.hits[part.at];
+  await showPage(hit[0], false);
+  const [a, b, c, d] = onPage(hit);
+  const W = cv.clientWidth, H = cv.clientHeight;
+  // enough around the part to see what it connects to, never less than the whole page
+  const s = Math.max(fitScale(), Math.min(W / 300, H / 200, 14));
+  view = { s, x: W / 2 - (a + c) / 2 * s, y: H / 2 - (b + d) / 2 * s };
+  clampView();
+  renderPart();
+  pulse = performance.now(); animate(); later();
+}
+function renderPart() {
+  const el = document.getElementById('part');
+  el.hidden = !part;
+  if (!part) return;
+  const n = part.hits.length, cur = part.hits[part.at];
+  el.innerHTML = `<b></b><span class="dim"></span>` +
+    (n > 1 ? `<button data-d="-1" title="Previous place it is drawn">‹</button><button data-d="1" title="Next place it is drawn">›</button>` : '');
+  el.querySelector('b').textContent = part.name;
+  el.querySelector('.dim').textContent = n > 1 ? ` ${part.at + 1} of ${n} · page ${cur[0] + 1}` : ` page ${cur[0] + 1}`;
+  for (const b of el.querySelectorAll('button')) b.onclick = () => showHit(part.at + +b.dataset.d);
+}
+function hitsFor(names) {           // every place any of these names is printed, sheet by sheet
+  const hits = [];
+  for (const n of names) for (const h of index.refs[upper.get(n.toUpperCase())] || []) hits.push(h);
+  return hits.sort((a, b) => a[0] - b[0] || (b[4] - a[4]) || a[1] - b[1]);
+}
+function locate(name, also = []) {
+  name = (name || '').trim();
+  if (!name) return;
+  const hits = hitsFor([name, ...also]);
+  document.getElementById('find').value = name;
+  if (!hits.length) { part = null; renderPart(); draw(); say(`${name} is not in the schematics.`, true); setTimeout(() => say(''), 2500); return; }
+  say('');
+  part = { name, hits, at: 0 };
+  showHit(0);
+}
+function fromHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('ref')) locate(h.get('ref'), (h.get('also') || '').split(',').filter(Boolean));
+}
+
+// ---- mouse, touch and keys ----
+const pts = new Map();
+let pinch = null, moved = false;
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.offsetX, e.offsetY]); moved = false;
+  cv.classList.add('drag');
+  if (pts.size === 2) { const [p, r] = [...pts.values()]; pinch = Math.hypot(p[0] - r[0], p[1] - r[1]); }
+});
+cv.addEventListener('pointermove', e => {
+  const old = pts.get(e.pointerId);
+  if (!old || !vp1) return;
+  const now = [e.offsetX, e.offsetY];
+  if (pts.size === 1) {
+    view.x += now[0] - old[0]; view.y += now[1] - old[1];
+    moved = true; clampView(); draw(); later();
+  }
+  pts.set(e.pointerId, now);
+  if (pts.size === 2 && pinch) {
+    const [p, r] = [...pts.values()], d = Math.hypot(p[0] - r[0], p[1] - r[1]);
+    zoomAt((p[0] + r[0]) / 2, (p[1] + r[1]) / 2, d / pinch); pinch = d;
+  }
+});
+function up(e) { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; if (!pts.size) cv.classList.remove('drag'); }
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (vp1) zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)));
+}, { passive: false });
+cv.addEventListener('dblclick', e => vp1 && zoomAt(e.offsetX, e.offsetY, 2));
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || !pdf) return;
+  if (e.key === 'PageDown') showPage(pno + 1);
+  else if (e.key === 'PageUp') showPage(pno - 1);
+  else if (e.key === 'Home') fitPage();
+  else return;
+  e.preventDefault();
+});
+document.getElementById('pprev').onclick = () => showPage(pno - 1);
+document.getElementById('pnext').onclick = () => showPage(pno + 1);
+document.getElementById('fit').onclick = () => fitPage();
+const find = document.getElementById('find');
+find.addEventListener('change', () => locate(find.value));
+find.addEventListener('keydown', e => { if (e.key === 'Enter') locate(find.value); });
+window.addEventListener('resize', () => { resize(); if (vp1) { clampView(); draw(); } });
+window.addEventListener('hashchange', fromHash);       // the board viewer asks for another part
+
+async function main() {
+  if (!SLUG) { say('No board given.', true); return; }
+  document.getElementById('pdf').href = `${API}/schematic${KEYQ}`;
+  const meta = await fetch(`api/boards${SLUG && KEY ? '/' + encodeURIComponent(SLUG) + KEYQ : ''}`)
+    .then(r => r.ok ? r.json() : null).catch(() => null);
+  const b = Array.isArray(meta) ? meta.find(b => b.slug === SLUG) : meta;
+  if (b) { document.getElementById('title').textContent = `${b.title} · schematics`; document.title = `${b.title} · Schematics`; }
+  resize();
+  const r = await fetch(`${API}/schematic-index${KEYQ}`);
+  if (!r.ok) { say('This board has no schematics PDF.', true); return; }
+  index = await r.json();
+  for (const n of Object.keys(index.refs)) upper.set(n.toUpperCase(), n);
+  document.getElementById('names').innerHTML = Object.keys(index.refs)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(n => `<option value="${n}">`).join('');
+  try {
+    pdf = await pdfjs.getDocument({ url: `${API}/schematic${KEYQ}`, standardFontDataUrl: './vendor/pdfjs/standard_fonts/',
+                                    wasmUrl: './vendor/pdfjs/wasm/', isEvalSupported: false }).promise;
+  } catch (e) { say('The schematics could not be opened: ' + e.message, true); return; }
+  say('');
+  await showPage(0);
+  fromHash();
+}
+main();
+</script>
+</body>
+</html>

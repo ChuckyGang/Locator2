@@ -16,6 +16,10 @@ else does this pin go?", but it works for any board you have Gerbers for.
   each board's project page and schematics.
 - Click any copper: the whole net lights up on all layers, with its name and
   the parts on it. Search nets by name.
+- Pick a part and press "Show in schematics": the board's schematic PDF opens
+  in a window of its own at that part, its name marked, with every place it
+  is drawn one click apart. Works for PDFs exported from a CAD program (text
+  in the PDF); scanned schematics have no text to find.
 - Tick "Multiclick" (or Ctrl+click) to light several nets at once, each in a
   colour of its own, with the parts that sit on more than one of them. The colours are
   chosen so they never match the copper under them.
@@ -341,3 +345,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The schematic viewer uses [pdf.js](https://github.com/mozilla/pdf.js) (Apache
+License 2.0), kept in `web/vendor/pdfjs/` with its license.

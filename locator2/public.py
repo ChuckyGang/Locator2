@@ -48,6 +48,8 @@ def summary(b, key=""):
             # the real stack-up, also for protected boards that publish only two layers
             "copper_layers": b["copper_layers"] or len(json.loads(b["layers"] or "[]")),
             "schematic": schematic_url(b, key),
+            # where the part names are in the schematic PDF, so the viewer can open it at a part
+            "schematic_index": bool(store.schematic_pdf(b["slug"])),
             # a link to the board's export, when the admin allows downloads
             "download": f"api/boards/{b['slug']}/download" + (f"?key={key}" if key else "") if b["downloadable"] else ""}
 
@@ -149,6 +151,15 @@ def schematic(slug: str, key: str = ""):
     name = store.get_board(slug)["schematic_name"] or f"{slug}-schematic{path.suffix}"
     return FileResponse(path, media_type=store.FILE_TYPES[path.suffix[1:]], filename=name,
                         content_disposition_type="inline", headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/boards/{slug}/schematic-index")
+def schematic_index(slug: str, key: str = ""):
+    board(slug, key)
+    path = store.schematic_index(slug)
+    if path is None:
+        raise HTTPException(404, "this board has no schematic PDF")
+    return FileResponse(path, media_type="application/json")
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
