@@ -20,7 +20,10 @@
   input { background: #101214; color: inherit; border: 1px solid #3a424a; border-radius: 6px; padding: 3px 8px;
           font: inherit; width: 130px; }
   a { color: #7fb2ff; text-decoration: none; }
+  #part { padding: 2px 4px 2px 10px; border-radius: 8px; background: rgba(230,0,122,.14); border: 1px solid rgba(230,0,122,.45); }
   #part b { color: #ff5fb0; }
+  #part button { background: #4a1834; border-color: #8a2a5e; color: #ffd0e6; font-weight: 600; }
+  #part button:hover:not(:disabled) { background: #66204a; }
   .dim { color: #8b949e; }
   #c { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; touch-action: none; cursor: grab; }
   #c.drag { cursor: grabbing; }
@@ -182,9 +185,10 @@ function renderPart() {
   if (!part) return;
   const n = part.hits.length, cur = part.hits[part.at];
   el.innerHTML = `<b></b><span class="dim"></span>` +
-    (n > 1 ? `<button data-d="-1" title="Previous place it is drawn">‹</button><button data-d="1" title="Next place it is drawn">›</button>` : '');
+    (n > 1 ? `<button data-d="-1" title="Previous place it is drawn (P or Shift+Enter)">‹ Prev</button>` +
+             `<button data-d="1" title="Next place it is drawn (N or Enter)">Next ›</button>` : '');
   el.querySelector('b').textContent = part.name;
-  el.querySelector('.dim').textContent = n > 1 ? ` ${part.at + 1} of ${n} · page ${cur[0] + 1}` : ` page ${cur[0] + 1}`;
+  el.querySelector('.dim').textContent = n > 1 ? ` ${part.at + 1} of ${n} places · page ${cur[0] + 1} ` : ` page ${cur[0] + 1}`;
   for (const b of el.querySelectorAll('button')) b.onclick = () => showHit(part.at + +b.dataset.d);
 }
 function hitsFor(names) {           // every place any of these names is printed, sheet by sheet
@@ -238,7 +242,9 @@ cv.addEventListener('wheel', e => {
 cv.addEventListener('dblclick', e => vp1 && zoomAt(e.offsetX, e.offsetY, 2));
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || !pdf) return;
-  if (e.key === 'PageDown') showPage(pno + 1);
+  if (part && part.hits.length > 1 && (e.key === 'n' || e.key === 'N' || e.key === 'Enter' && !e.shiftKey)) showHit(part.at + 1);
+  else if (part && part.hits.length > 1 && (e.key === 'p' || e.key === 'P' || e.key === 'Enter' && e.shiftKey)) showHit(part.at - 1);
+  else if (e.key === 'PageDown') showPage(pno + 1);
   else if (e.key === 'PageUp') showPage(pno - 1);
   else if (e.key === 'Home') fitPage();
   else return;
