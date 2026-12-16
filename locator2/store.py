@@ -401,6 +401,35 @@ def create_board(title, fileobj, lay6_file=None, protected=False, url="", descri
 
 MANIFEST = "locator2-board.json"
 EXPORT_FORMAT = "locator2-board"
+NOTE = "README.txt"         # for people who open the zip; imports leave it alone
+
+NOTE_SOURCE = """{title}
+Exported from a Locator2 site on {date}.
+
+NOT FOR PCB MANUFACTURE
+
+The Gerber and other board files in src/ are here so the board can be shown in
+Locator2, a viewer for following nets and finding parts. They were not made or
+checked for making boards. They may have been converted from other formats,
+redrawn or patched to make the nets come out right, and can have missing or
+wrong traces, clearances, planes or holes. Do not order PCBs from them.
+
+To use this file, import it on a Locator2 site: Admin > Import a board.
+"""
+
+NOTE_REPAIR = """{title}
+Exported from a Locator2 site on {date}.
+
+This is repair data for Locator2, a viewer for following nets and finding
+parts: pads, holes, silkscreen and net and part names only. It has no traces
+and no Gerber files, and is not meant for making boards.
+
+To use this file, import it on a Locator2 site: Admin > Import a board.
+"""
+
+
+def _note(z, text, manifest):
+    z.writestr(NOTE, text.format(title=manifest["title"], date=manifest["exported"][:10]).replace("\n", "\r\n"))
 
 
 def export_board(slug, fileobj):
@@ -416,6 +445,7 @@ def export_board(slug, fileobj):
     with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         _export_given(slug, z, manifest)
         z.writestr(MANIFEST, json.dumps(manifest, indent=1))
+        _note(z, NOTE_SOURCE, manifest)
         names = BOARDS / slug / overrides.FILE
         if names.exists():
             z.write(names, overrides.FILE)
@@ -536,6 +566,7 @@ def export_repair(slug, fileobj):
         with zipfile.ZipFile(fileobj, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             _export_given(slug, z, manifest)
             z.writestr(MANIFEST, json.dumps(manifest, indent=1))
+            _note(z, NOTE_REPAIR, manifest)
             if (bdir / overrides.FILE).exists():
                 z.write(bdir / overrides.FILE, overrides.FILE)
             for name, path in files.items():
