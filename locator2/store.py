@@ -53,7 +53,9 @@ ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  "schematic_url": "TEXT", "schematic_name": "TEXT",
                  "share_key": "TEXT",          # the key in a secret board's link
                  # visitors may download the board as an export, so it can live on at other sites
-                 "downloadable": "INTEGER NOT NULL DEFAULT 0"}
+                 "downloadable": "INTEGER NOT NULL DEFAULT 0",
+                 # how often the board was opened in the public viewer (a count only, nothing about who)
+                 "opens": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def clean_url(url):
@@ -78,6 +80,11 @@ def db():
         if col not in have:
             con.execute(f"ALTER TABLE boards ADD COLUMN {col} {definition}")
     return con
+
+
+def count_open(slug):
+    with db() as con:
+        con.execute("UPDATE boards SET opens = opens + 1 WHERE slug=?", (slug,))
 
 
 # ---- settings: admin password and session secret ----

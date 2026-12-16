@@ -80,7 +80,7 @@
       </div>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
-    <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}
+    <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}<br><span title="Times the board was opened on the public site, by anyone; nobody's identity is kept">opened {{ b.opens or 0 }} time{{ '' if b.opens == 1 else 's' }}</span>
       {% if b.status != 'processing' and not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
         <input type="file" name="lay6" accept=".lay6,.ipc,.356,.d356,.ipc356,.net,.tst,.txt,.brd" required

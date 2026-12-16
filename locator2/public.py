@@ -80,6 +80,7 @@ def board(slug: str, key: str = ""):
 @app.get("/api/boards/{slug}/geometry")
 def geometry(slug: str, key: str = ""):
     board(slug, key)
+    store.count_open(slug)          # each time the viewer loads the board; the admin's preview is not counted
     return gzip_response(store.geometry_path(slug))
 
 
