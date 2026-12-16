@@ -106,6 +106,7 @@ def build(records, scale):
             b = c["box"]
             c["box"] = ext if b is None else (min(b[0], ext[0]), min(b[1], ext[1]), max(b[2], ext[2]), max(b[3], ext[3]))
         pads.append({"x": x, "y": y, "layer": layer, "tht": tht, "label": r["net"], "comp": comp,
+                     "pin": r["pin"] if comp else "",
                      "outline": [(x - w / 2, y - h / 2), (x + w / 2, y - h / 2), (x + w / 2, y + h / 2), (x - w / 2, y + h / 2)],
                      "r": max(w, h) / 2})
     for c in components.values():

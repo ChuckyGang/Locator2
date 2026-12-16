@@ -640,7 +640,13 @@ def main(src, out, silk_out=None, pads_only=False):
             if len(ranked) > 1:
                 alts[n] = ranked[1:]
         parts = {n: sorted(v, key=natural_key) for n, v in members.items()}
-        for c in lay["components"].values():
+        # Pin numbers, where the layout file has them (IPC-D-356, KiCad; Sprint Layout has none):
+        # x, y (screen axes) and number of each pad, kept with its part.
+        pins = {}
+        for pad in lay["pads"]:
+            if pad.get("pin") and pad["comp"] in lay["components"]:
+                pins.setdefault(pad["comp"], {})[pad["pin"]] = [round(pad["x"], 3), round(-pad["y"], 3), pad["pin"]]
+        for key, c in lay["components"].items():
             if not c["name"]:
                 continue
             box, approx = c["box"], 0
@@ -649,6 +655,8 @@ def main(src, out, silk_out=None, pads_only=False):
                     continue
                 box, approx = (c["pos"][0] - 1, c["pos"][1] - 1, c["pos"][0] + 1, c["pos"][1] + 1), 1
             components.append(component_entry(c, box, dx, dy, approx))
+            if pins.get(key):
+                components[-1]["pins"] = sorted(pins[key].values(), key=lambda p: natural_key(p[2]))
         break
 
     # Without a usable layout file, a pick-and-place list still locates the parts (as markers).

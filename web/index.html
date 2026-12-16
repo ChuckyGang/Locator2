@@ -65,6 +65,7 @@
   #schbtn, #info button.schem { display: block; width: 100%; margin-top: 6px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
   #schbtn:hover, #info button.schem:hover { background: #24406a; }
   #info button.schem { margin-top: 8px; }
+  #info .pinline { margin-top: 6px; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
   .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
   .chip:hover { background: #17404a; color: #9ff0ff; }
@@ -305,6 +306,7 @@ let pics = null;            // picture boards: { top: Image, bottom: Image }, no
 let silk = null, silkOn = store.get('silk', false);     // silk: { top: {strokes, fill}, bottom: {...} }
 let padsOn = store.get('padcolour', true), padSwatch = null;   // pads drawn in their own colour
 let namesOn = store.get('padnames', true);      // net names printed in pads once they are big enough on screen
+let pinsOn = store.get('padpins', true);        // pin numbers too, on boards whose layout file has them
 let clickMode = 'net';                          // what a click on the board picks: net, part or tick
 let flashOn = store.get('flash', false), hideDone = store.get('hidedone', false);
 let ticked = new Set();                         // parts ticked off as populated: side + ':' + name, kept per board
@@ -443,7 +445,7 @@ function draw() {
   }
   ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
-  if (namesOn) drawPadNames(order);
+  if (namesOn || pinsOn && board.hasPins) drawPadNames(order);
 }
 // Net names in the pads of the nearest layer shown, sized to fit and only where they fit.
 const MIN_FONT = 7, MAX_FONT = 15, CHAR_W = 0.6;
@@ -455,22 +457,80 @@ function drawPadNames(order) {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   ctx.strokeStyle = theme.bg; ctx.fillStyle = theme.silk;
   let font = 0;
-  for (const [x, y, w, h, n] of L.pads) {
-    const name = board.names[n];
-    if (!name) continue;
+  const pins = pinsOn && board.hasPins ? padPins(L) : null;
+  const fit = (text, pw, ph) => {           // the font size that fits text in a pad, and whether it runs along its height
+    const across = Math.min(ph * 0.7, pw * 0.92 / (text.length * CHAR_W)), up = Math.min(pw * 0.7, ph * 0.92 / (text.length * CHAR_W));
+    return [Math.min(MAX_FONT, Math.floor(Math.max(across, up))), up > across];
+  };
+  const setFont = f => { if (f !== font) { font = f; ctx.font = `600 ${f}px sans-serif`; ctx.lineWidth = Math.max(2, f / 4); } };
+  L.pads.forEach(([x, y, w, h, n], i) => {
+    const pin = pins && pins[i], net = namesOn ? board.names[n] : '';
+    if (!pin && !net) return;
     const [X, Y] = toScreen(x, y), pw = (swap ? h : w) * s, ph = (swap ? w : h) * s;
-    if (X + pw < 0 || X - pw > W || Y + ph < 0 || Y - ph > H) continue;
-    const across = Math.min(ph * 0.7, pw * 0.92 / (name.length * CHAR_W));    // written along the pad's width
-    const up = Math.min(pw * 0.7, ph * 0.92 / (name.length * CHAR_W));        // or along its height
-    const f = Math.min(MAX_FONT, Math.floor(Math.max(across, up)));
-    if (f < MIN_FONT) continue;
-    if (f !== font) { font = f; ctx.font = `600 ${f}px sans-serif`; ctx.lineWidth = Math.max(2, f / 4); }
+    if (X + pw < 0 || X - pw > W || Y + ph < 0 || Y - ph > H) return;
     ctx.globalAlpha = sel && !sel.has(n) ? 0.45 : 1;
-    if (up > across) ctx.setTransform(0, -dpr, dpr, 0, X * dpr, Y * dpr);
-    else ctx.setTransform(dpr, 0, 0, dpr, X * dpr, Y * dpr);
-    ctx.strokeText(name, 0, 0); ctx.fillText(name, 0, 0);
-  }
+    const main = net || pin, [f, up] = fit(main, pw, ph);
+    if (f >= MIN_FONT) {                    // the net name in the middle (the pin number, when there is no name)
+      setFont(f);
+      if (up) ctx.setTransform(0, -dpr, dpr, 0, X * dpr, Y * dpr);
+      else ctx.setTransform(dpr, 0, 0, dpr, X * dpr, Y * dpr);
+      ctx.fillStyle = net ? theme.silk : theme.comp;
+      ctx.strokeText(main, 0, 0); ctx.fillText(main, 0, 0);
+    }
+    if (pin && net) {                       // and the pin number small in the pad's top left corner
+      const g = Math.min(11, Math.floor(Math.min(pw, ph) * 0.34));
+      if (g < 6) return;
+      setFont(g);
+      ctx.setTransform(dpr, 0, 0, dpr, (X - pw / 2) * dpr, (Y - ph / 2) * dpr);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = theme.comp;
+      ctx.strokeText(pin, 1, 0); ctx.fillText(pin, 1, 0);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    }
+  });
   ctx.globalAlpha = 1;
+}
+// Pin numbers, from the parts' pins (layout files that have them): which pin each drawn pad is, worked out once per layer.
+function pinBuckets() {
+  if (board.pinGrid) return board.pinGrid;
+  const grid = new Map();
+  for (const c of board.components) for (const p of c.pins || []) {
+    const k = Math.floor(p[0]) + ',' + Math.floor(p[1]);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push([p[0], p[1], p[2], c]);
+  }
+  return (board.pinGrid = grid);
+}
+function pinNear(x, y, rx, ry) {        // the pin nearest a board point, within rx, ry (mm): [x, y, number, part]
+  const grid = pinBuckets();
+  let best = null, dist = Infinity;
+  for (let i = Math.floor(x - rx); i <= Math.floor(x + rx); i++)
+    for (let j = Math.floor(y - ry); j <= Math.floor(y + ry); j++)
+      for (const p of grid.get(i + ',' + j) || []) {
+        const dx = Math.abs(p[0] - x), dy = Math.abs(p[1] - y);
+        if (dx > rx || dy > ry) continue;
+        const d = dx * dx + dy * dy;
+        if (d < dist) { dist = d; best = p; }
+      }
+  return best;
+}
+function padPins(L) {
+  if (!L.pins) {
+    L.pins = L.pads.map(([x, y, w, h]) => {
+      const p = pinNear(x, y, w / 2 + 0.05, h / 2 + 0.05);
+      return p ? p[2] : '';
+    });
+  }
+  return L.pins;
+}
+function pinAt(x, y) {          // the part and pin of the pad under a board point: [part, pin] or null
+  for (const L of view.flip ? [...layers].reverse() : layers) {          // the side looked at first
+    if (!L.on || !L.pads.length) continue;
+    const i = L.pads.findIndex(([px, py, w, h]) => Math.abs(x - px) <= w / 2 && Math.abs(y - py) <= h / 2);
+    if (i < 0) continue;
+    const [px, py, w, h] = L.pads[i], p = pinNear(px, py, w / 2 + 0.05, h / 2 + 0.05);
+    if (p) return [p[3], p[2]];
+  }
+  return null;
 }
 function loop() { if (flashOn && compSel) dirty = true; draw(); requestAnimationFrame(loop); }
 
@@ -566,6 +626,12 @@ function showSel(note, keepSearch) {
   info.innerHTML = html;
   const pc = selGroups.length === 1 && padPart && padPart.c && selGroups[0].ids.length === 1 && selGroups[0].ids[0] === padPart.n && padPart.c;
   const pnames = pc ? schemNames(pc) : [];
+  if (pc && padPart.pin) {
+    const d = document.createElement('div');
+    d.className = 'pinline'; d.innerHTML = `Pad: <b></b> pin <b></b>`;
+    d.children[0].textContent = pc.n; d.children[1].textContent = padPart.pin;
+    info.appendChild(d);
+  }
   if (pnames.length) {              // a pad of a part in the schematic PDF was clicked: open the schematics at that part
     const btn = document.createElement('button');
     btn.className = 'schem'; btn.textContent = `Show ${pc.n} in schematics ↗`;
@@ -945,8 +1011,9 @@ function showTip() {
   const [px, py] = hoverAt, at = toBoard(px, py);
   const comp = clickMode === 'net' ? compAt(...at) : compUnder(...at), n = comp || clickMode !== 'net' ? 0 : pick(px, py);
   if (!n && !comp) { tip.hidden = true; return; }
+  const pin = !comp && board.hasPins ? pinAt(...at) : null;
   const name = comp ? [comp.n, comp.v, comp.p].filter(Boolean).join(' · ') : board.names[n];
-  tip.textContent = name || `net #${n}`;
+  tip.textContent = (name || `net #${n}`) + (pin ? `  ·  ${pin[0].n} pin ${pin[1]}` : '');
   tip.classList.toggle('unnamed', !name);
   tip.classList.toggle('comp', !!comp);
   tip.hidden = false;
@@ -969,7 +1036,8 @@ function boardClick(px, py, adding) {
   if (clickMode === 'net') {
     const n = pick(px, py);
     if (multiOn || adding) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
-    padPart = n ? { n, c: partUnder(...toBoard(px, py)) } : null;      // the part whose pad was clicked, for its schematics button
+    const at = toBoard(px, py), pin = board.hasPins ? pinAt(...at) : null;
+    padPart = n ? { n, c: pin ? pin[0] : partUnder(...at), pin: pin && pin[1] } : null;      // the part whose pad was clicked, for its schematics button
     return selectNet(n);
   }
   const c = compUnder(...toBoard(px, py));
@@ -1234,6 +1302,15 @@ async function load() {
     lab.innerHTML = `<input type="checkbox"><span class="sw names">Aa</span><span>net names on pads</span>`;
     lab.firstChild.checked = namesOn;
     lab.firstChild.onchange = e => { namesOn = e.target.checked; store.set('padnames', namesOn); dirty = true; };
+    box.appendChild(lab);
+  }
+  board.hasPins = Array.isArray(board.components) && board.components.some(c => c.pins);
+  if (board.hasPins && layers.some(L => L.pads.length)) {
+    const lab = document.createElement('label');
+    lab.title = 'Zoom in to see each pad\'s pin number (from the layout file)';
+    lab.innerHTML = `<input type="checkbox"><span class="sw names">12</span><span>pin numbers on pads</span>`;
+    lab.firstChild.checked = pinsOn;
+    lab.firstChild.onchange = e => { pinsOn = e.target.checked; store.set('padpins', pinsOn); dirty = true; };
     box.appendChild(lab);
   }
   const pickTheme = document.getElementById('theme');
