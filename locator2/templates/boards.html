@@ -42,12 +42,16 @@
     <button type="button" data-v="2">Secret link <span class="muted">{{ boards|selectattr('public', 'equalto', 2)|list|length }}</span></button>
     <button type="button" data-v="0">Hidden <span class="muted">{{ boards|selectattr('public', 'equalto', 0)|list|length }}</span></button>
   </span>
+  <span class="seg" id="bsort" title="Order of the list">
+    <button type="button" data-s="">Name</button>
+    <button type="button" data-s="opens" title="Most opened on the public site first">Most opened</button>
+  </span>
   <span class="muted" id="bshown"></span>
 </div>
 <table>
   <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th>Copper</th><th></th></tr>
   {% for b in boards %}
-  <tr class="brow" data-vis="{{ b.public }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
+  <tr class="brow" data-vis="{{ b.public }}" data-opens="{{ b.opens or 0 }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
     <td>
       <form method="post" action="/boards/{{ b.slug }}/rename" class="row">
         <input type="text" name="title" value="{{ b.title }}" maxlength="120">
@@ -164,7 +168,7 @@
 <script>
 (() => {
   const KEY = 'locator2-admin-filter', box = document.getElementById('bfilter'), seg = document.getElementById('bvis');
-  const rows = [...document.querySelectorAll('tr.brow')];
+  const rows = [...document.querySelectorAll('tr.brow')], sortSeg = document.getElementById('bsort');
   let st = {};
   try { st = JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch (e) {}
   box.value = st.q || '';
@@ -176,12 +180,17 @@
       if (!r.hidden) shown++;
     }
     for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === vis);
+    // the list comes by name; most opened puts the busiest boards first, by name among equals
+    const order = st.s === 'opens' ? [...rows].sort((a, b) => b.dataset.opens - a.dataset.opens) : rows;
+    for (const r of order) r.parentNode.appendChild(r);
+    for (const b of sortSeg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.s === (st.s || ''));
     document.getElementById('bshown').textContent = shown < rows.length ? `${shown} shown` : '';
     document.getElementById('bnone').hidden = shown > 0;
     st.q = box.value; sessionStorage.setItem(KEY, JSON.stringify(st));
   };
   box.addEventListener('input', apply);
   seg.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { st.v = b.dataset.v; apply(); } });
+  sortSeg.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { st.s = b.dataset.s; apply(); } });
   apply();
 })();
 </script>
