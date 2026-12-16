@@ -45,13 +45,14 @@
   <span class="seg" id="bsort" title="Order of the list">
     <button type="button" data-s="">Name</button>
     <button type="button" data-s="opens" title="Most opened on the public site first">Most opened</button>
+    <button type="button" data-s="downloads" title="Most downloaded by visitors first">Most downloaded</button>
   </span>
   <span class="muted" id="bshown"></span>
 </div>
 <table>
   <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th>Copper</th><th></th></tr>
   {% for b in boards %}
-  <tr class="brow" data-vis="{{ b.public }}" data-opens="{{ b.opens or 0 }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
+  <tr class="brow" data-vis="{{ b.public }}" data-opens="{{ b.opens or 0 }}" data-downloads="{{ b.downloads or 0 }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
     <td>
       <form method="post" action="/boards/{{ b.slug }}/rename" class="row">
         <input type="text" name="title" value="{{ b.title }}" maxlength="120">
@@ -84,7 +85,7 @@
       </div>
     </td>
     <td class="{{ b.status }}">{{ b.status }}{% if b.error %}<div class="muted">{{ b.error }}</div>{% endif %}</td>
-    <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}<br><span title="Times the board was opened on the public site, by anyone; nobody's identity is kept">opened {{ b.opens or 0 }} time{{ '' if b.opens == 1 else 's' }}</span>
+    <td class="muted">{% if b.status == 'ready' %}{% if b.copper_layers == 0 %}pictures only<br>{% else %}{{ b.nets }} nets · {{ b.holes }} holes<br>{{ b.layer_list }}<br>{% endif %}{{ b.width }} × {{ b.height }} mm{% if b.named %}<br>{{ b.named }} named nets · {{ b.components }} components{% elif b.components %}<br>{{ b.components }} components{% endif %}{% if b.note %}<br><span class="muted">{{ b.note }}</span>{% endif %}{% endif %}<br><span title="Times the board was opened on the public site, by anyone; nobody's identity is kept">opened {{ b.opens or 0 }} time{{ '' if b.opens == 1 else 's' }}</span>{% if b.downloadable or b.downloads %}<br><span title="Times visitors downloaded the board with its Download link; the admin's own exports are not counted">downloaded {{ b.downloads or 0 }} time{{ '' if b.downloads == 1 else 's' }}</span>{% endif %}
       {% if b.status != 'processing' and not b.sealed %}
       <form method="post" action="/boards/{{ b.slug }}/lay6" enctype="multipart/form-data" class="row" style="margin-top:6px">
         <input type="file" name="lay6" accept=".lay6,.ipc,.356,.d356,.ipc356,.net,.tst,.txt,.brd" required
@@ -180,8 +181,8 @@
       if (!r.hidden) shown++;
     }
     for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === vis);
-    // the list comes by name; most opened puts the busiest boards first, by name among equals
-    const order = st.s === 'opens' ? [...rows].sort((a, b) => b.dataset.opens - a.dataset.opens) : rows;
+    // the list comes by name; the other orders put the highest count first, by name among equals
+    const order = st.s ? [...rows].sort((a, b) => b.dataset[st.s] - a.dataset[st.s]) : rows;
     for (const r of order) r.parentNode.appendChild(r);
     for (const b of sortSeg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.s === (st.s || ''));
     document.getElementById('bshown').textContent = shown < rows.length ? `${shown} shown` : '';

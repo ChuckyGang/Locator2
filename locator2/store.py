@@ -55,7 +55,9 @@ ADDED_COLUMNS = {"named": "INTEGER", "components": "INTEGER", "note": "TEXT",
                  # visitors may download the board as an export, so it can live on at other sites
                  "downloadable": "INTEGER NOT NULL DEFAULT 0",
                  # how often the board was opened in the public viewer (a count only, nothing about who)
-                 "opens": "INTEGER NOT NULL DEFAULT 0"}
+                 "opens": "INTEGER NOT NULL DEFAULT 0",
+                 # how often visitors downloaded it (its Download link), also a count only
+                 "downloads": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def clean_url(url):
@@ -85,6 +87,11 @@ def db():
 def count_open(slug):
     with db() as con:
         con.execute("UPDATE boards SET opens = opens + 1 WHERE slug=?", (slug,))
+
+
+def count_download(slug):
+    with db() as con:
+        con.execute("UPDATE boards SET downloads = downloads + 1 WHERE slug=?", (slug,))
 
 
 # ---- settings: admin password and session secret ----

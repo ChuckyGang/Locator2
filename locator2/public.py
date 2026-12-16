@@ -121,7 +121,9 @@ def download(slug: str, key: str = ""):
     b = store.get_board(board(slug, key)["slug"])
     if not b["downloadable"]:
         raise HTTPException(404, "this board cannot be downloaded")
-    return export_response(slug)
+    response = export_response(slug)
+    store.count_download(slug)      # visitors' downloads only; the admin's own exports are not counted
+    return response
 
 
 def export_response(slug):
