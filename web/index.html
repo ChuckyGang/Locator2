@@ -493,8 +493,8 @@ function drawPadNames(order) {
 function pinBuckets() {
   if (board.pinGrid) return board.pinGrid;
   const grid = new Map();
-  // two-pin parts (resistors, capacitors, diodes…) are left out: their pin numbers tell nothing
-  for (const c of board.components) for (const p of c.pins && c.pins.length > 2 ? c.pins : []) {
+  // parts with fewer than 4 pins (resistors, capacitors, diodes, transistors…) are left out
+  for (const c of board.components) for (const p of c.pins && c.pins.length >= 4 ? c.pins : []) {
     const k = Math.floor(p[0]) + ',' + Math.floor(p[1]);
     if (!grid.has(k)) grid.set(k, []);
     grid.get(k).push([p[0], p[1], p[2], c]);
@@ -1305,7 +1305,7 @@ async function load() {
     lab.firstChild.onchange = e => { namesOn = e.target.checked; store.set('padnames', namesOn); dirty = true; };
     box.appendChild(lab);
   }
-  board.hasPins = Array.isArray(board.components) && board.components.some(c => c.pins && c.pins.length > 2);
+  board.hasPins = Array.isArray(board.components) && board.components.some(c => c.pins && c.pins.length >= 4);
   if (board.hasPins && layers.some(L => L.pads.length)) {
     const lab = document.createElement('label');
     lab.title = 'Zoom in to see each pad\'s pin number (from the layout file)';
