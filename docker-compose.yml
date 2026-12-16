@@ -1,0 +1,17 @@
+# Start Locator2 with:  docker compose up -d
+# Then set the admin password once:
+#   docker compose exec locator2 python -m locator2.cli set-password
+services:
+  locator2:
+    image: ghcr.io/chuckygang/locator2:latest
+    # build: .            # to build the image from this folder instead of downloading it
+    container_name: locator2
+    restart: unless-stopped
+    ports:
+      - "8080:8080"       # public site
+      - "8081:8081"       # admin site: keep it on your own network, never open it to the internet
+    volumes:
+      - locator2-data:/data
+
+volumes:
+  locator2-data:

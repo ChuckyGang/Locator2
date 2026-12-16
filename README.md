@@ -57,9 +57,54 @@ else does this pin go?", but it works for any board you have Gerbers for.
     site, so the data never depends on one site staying up. A board shown with
     traces gives its full export; a protected board only its repair export.
 
+## Running it with Docker
+
+The easiest way to run your own Locator2 site. A ready image is built for PCs
+(amd64) and ARM boxes such as a Raspberry Pi or many NAS units (arm64).
+
+Save [docker-compose.yml](docker-compose.yml) in a folder of its own, then in
+that folder:
+
+```sh
+docker compose up -d
+docker compose exec locator2 python -m locator2.cli set-password
+```
+
+The public site is then on port **8080** and the admin site on port **8081**.
+Keep the admin site on your own network: never open it to the internet. For a
+public site, put a reverse proxy with HTTPS in front of port 8080 (see step 7
+below; it works the same with Docker).
+
+Everything Locator2 keeps (database, boards, the hashed admin password) is in
+the Docker volume `locator2-data`, so it survives updates.
+
+Update to the newest version:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+Back up the data into a folder `locator2-backup`:
+
+```sh
+docker cp locator2:/data ./locator2-backup
+```
+
+Without Compose, the same in one command:
+
+```sh
+docker run -d --name locator2 --restart unless-stopped \
+    -p 8080:8080 -p 8081:8081 -v locator2-data:/data ghcr.io/chuckygang/locator2
+docker exec -it locator2 python -m locator2.cli set-password
+```
+
+To build the image yourself, run `docker build -t locator2 .` in a copy of
+this repository.
+
 ## Installation
 
-These steps set up a server from scratch. They were made on **Ubuntu 26.04
+These steps set up a server from scratch, without Docker. They were made on **Ubuntu 26.04
 LTS** with Python 3.14, and work the same on any recent Debian or Ubuntu. Run
 them as a user with `sudo`.
 
