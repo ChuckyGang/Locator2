@@ -237,7 +237,13 @@ def is_pour(poly):
     """True for a copper pour or plane: an island with an area no trace or pad would have."""
     if poly.area < POUR_WIDTH * POUR_WIDTH:
         return False
-    return poly.buffer(-POUR_WIDTH / 2, quad_segs=2).area > POUR_AREA
+    # Shrink the outline, then take away the holes grown by as much: the same copper as shrinking
+    # the island itself, but that takes minutes and many GB for a meshed plane with thousands of holes.
+    left = Polygon(poly.exterior).buffer(-POUR_WIDTH / 2, quad_segs=2)
+    if poly.interiors and not left.is_empty:
+        grown = shapely.buffer(shapely.polygons(list(poly.interiors)), POUR_WIDTH / 2, quad_segs=2)
+        left = left.difference(unary_union(grown))
+    return left.area > POUR_AREA
 
 
 class DSU:
