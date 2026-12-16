@@ -1,4 +1,5 @@
-"""Names given by hand in the admin site: net names and component names, values and packages.
+"""Names given by hand in the admin site: net names, component names, values and packages,
+pin numbers, and parts added by hand from pads.
 
 They are kept per board in names.json, outside the uploaded files, so they
 survive reprocessing, and the file can be exported and imported again after a
@@ -9,6 +10,10 @@ by a point on its copper (x, y in the viewer's mm, and the layer; no layer
 means a drilled hole). If nothing is found there any more, the net that
 still carries the original name is taken instead. A component is remembered
 by its original name and side, with its position as the fallback.
+
+A pin number given by hand is remembered by its part (original name and side)
+and the pad's centre; an empty number takes a pin number away. A part added by
+hand has a name, value, package, side and box; its pads are its pin entries.
 """
 import json
 import re
@@ -20,7 +25,7 @@ MAX_NAME = 60
 
 
 def empty():
-    return {"version": 1, "nets": [], "components": []}
+    return {"version": 1, "nets": [], "components": [], "pins": [], "added": []}
 
 
 def text(value, limit=MAX_NAME):
@@ -40,7 +45,9 @@ def clean(raw):
     if not isinstance(raw, dict) or not isinstance(raw.get("nets", []), list) \
             or not isinstance(raw.get("components", []), list):
         raise ValueError("not a Locator2 names file")
-    if len(raw.get("nets", [])) + len(raw.get("components", [])) > MAX_ENTRIES:
+    if not isinstance(raw.get("pins", []), list) or not isinstance(raw.get("added", []), list):
+        raise ValueError("not a Locator2 names file")
+    if sum(len(raw.get(k, [])) for k in ("nets", "components", "pins", "added")) > MAX_ENTRIES:
         raise ValueError("too many entries")
     out = empty()
     try:
@@ -60,6 +67,19 @@ def clean(raw):
                 if k in e:
                     c[k] = text(e[k], 80)
             out["components"].append(c)
+        for e in raw.get("pins", []):
+            part = text(e.get("part"))
+            if not part:
+                raise ValueError("a pin entry has no part")
+            out["pins"].append({"part": part, "side": "b" if e.get("side") == "b" else "t",
+                                "x": number(e["x"]), "y": number(e["y"]), "pin": text(e.get("pin"), 10),
+                                "was": text(e.get("was"), 10)})
+        for e in raw.get("added", []):
+            name = text(e.get("name"))
+            if not name:
+                raise ValueError("an added part has no name")
+            out["added"].append({"name": name, "value": text(e.get("value"), 80), "package": text(e.get("package"), 80),
+                                 "side": "b" if e.get("side") == "b" else "t", "b": [number(v) for v in e["b"]][:4]})
     except (KeyError, TypeError, AttributeError) as e:
         raise ValueError(f"damaged names file ({e})")
     return out
@@ -185,3 +205,141 @@ def edit_component(data, ov, key, side, name="", value="", package="", reset=Fal
         entry.update(name=name, value=text(value, 80), package=text(package, 80))
         set_component(c, entry, parts)
     return {"n": c["n"], "v": c["v"], "p": c["p"], "o": c.get("o")}
+
+
+# ---- pin numbers and parts added by hand ----
+
+PIN_NEAR = 0.25         # mm: a pin given by hand replaces the part's own pin this close to it
+
+
+def _key(c):
+    return c.get("o", c["n"])
+
+
+def _pad_net(data, x, y):
+    """The net of the pad under a point (screen axes, mm), from the published pads; 0 if none."""
+    for layer in data.get("layers", []):
+        for px, py, w, h, n in layer.get("pads", []):
+            if abs(px - x) <= w / 2 + 0.01 and abs(py - y) <= h / 2 + 0.01:
+                return n
+    return 0
+
+
+def _join_nets(data, c):
+    """List a part in data["parts"] under the nets its pins sit on (added parts have no other way in)."""
+    parts = data["parts"]
+    for x, y, _ in c.get("pins", []):
+        n = _pad_net(data, x, y)
+        if n:
+            members = parts.setdefault(str(n), [])
+            if c["n"] not in members:
+                members.append(c["n"])
+
+
+def _set_pin(c, e):
+    pins = c.setdefault("pins", [])
+    best = _near_pin(c, e["x"], e["y"])
+    if best:
+        pins.remove(best)
+    if e["pin"]:
+        pins.append([e["x"], e["y"], e["pin"]])
+    pins.sort(key=lambda p: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p[2])])
+    if not pins:
+        del c["pins"]
+
+
+def _added_entry(a):
+    return {"n": a["name"], "v": a["value"], "p": a["package"], "s": a["side"], "b": list(a["b"]), "h": 1}
+
+
+def add_parts(components, ov):
+    """Put the parts added by hand among freshly extracted components (before renames are applied)."""
+    for a in ov.get("added", []):
+        if not any(c["n"] == a["name"] and c["s"] == a["side"] for c in components):
+            components.append(_added_entry(a))
+
+
+def apply_pins(data, ov):
+    """Put hand-given pin numbers on a freshly processed board, and added parts on their nets. Returns how many found no part."""
+    data["parts"] = {str(k): v for k, v in (data.get("parts") or {}).items()}
+    comps, lost = data.get("components", []), 0
+    for e in ov.get("pins", []):
+        c = next((c for c in comps if _key(c) == e["part"] and c["s"] == e["side"]), None)
+        if c is None:
+            lost += 1
+            continue
+        _set_pin(c, e)
+    for c in comps:
+        if c.get("h"):
+            _join_nets(data, c)
+    return lost
+
+
+def _near_pin(c, x, y):
+    near = [p for p in c.get("pins", []) if abs(p[0] - x) <= PIN_NEAR and abs(p[1] - y) <= PIN_NEAR]
+    return min(near, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2) if near else None
+
+
+def edit_pins(data, ov, part, side, pads, reset=False):
+    """Set pin numbers of one part: pads = [[x, y, pin], ...]; an empty pin takes it away.
+    With reset, the pads get back the numbers they had before they were changed by hand."""
+    side = "b" if side == "b" else "t"
+    c = next((c for c in data.get("components", []) if _key(c) == part and c["s"] == side), None)
+    if c is None:
+        raise ValueError(f"no part “{part}” on this side")
+    if not isinstance(pads, list) or not pads or len(pads) > 2000:
+        raise ValueError("no pads given")
+    for pad in pads:
+        x, y, pin = number(pad[0]), number(pad[1]), text(pad[2] if len(pad) > 2 else "", 10)
+        e = next((o for o in ov["pins"] if o["part"] == part and o["side"] == side
+                  and abs(o["x"] - x) < 0.002 and abs(o["y"] - y) < 0.002), None)
+        if reset:
+            if e is not None:
+                ov["pins"].remove(e)
+                _set_pin(c, {**e, "pin": e.get("was", "")})
+            continue
+        if e is None:
+            old = _near_pin(c, x, y)
+            e = {"part": part, "side": side, "x": x, "y": y, "pin": pin, "was": old[2] if old else ""}
+            ov["pins"].append(e)
+        e["pin"] = pin
+        _set_pin(c, e)
+    data["parts"] = {str(k): v for k, v in (data.get("parts") or {}).items()}
+    if c.get("h"):
+        _join_nets(data, c)
+    return {"pins": c.get("pins", []), "set": [[o["x"], o["y"]] for o in ov["pins"] if o["part"] == part and o["side"] == side]}
+
+
+def add_part(data, ov, name, value, package, side, box, pads):
+    """A new part made from pads picked in the viewer: name, value, package, side, box and numbered pads."""
+    name, side = text(name), "b" if side == "b" else "t"
+    if not name:
+        raise ValueError("the part needs a name")
+    if any(c["n"] == name for c in data.get("components", [])):
+        raise ValueError(f"there is a part named “{name}” already")
+    a = {"name": name, "value": text(value, 80), "package": text(package, 80), "side": side,
+         "b": [number(v) for v in box][:4]}
+    if len(a["b"]) != 4:
+        raise ValueError("bad box")
+    ov["added"].append(a)
+    c = _added_entry(a)
+    data.setdefault("components", []).append(c)
+    edit_pins(data, ov, name, side, pads)
+    return c
+
+
+def remove_part(data, ov, name, side):
+    """Take a part added by hand away again, with its pins and any rename of it."""
+    side = "b" if side == "b" else "t"
+    if not any(a["name"] == name and a["side"] == side for a in ov["added"]):
+        raise ValueError("only parts added by hand can be removed")
+    ov["added"] = [a for a in ov["added"] if not (a["name"] == name and a["side"] == side)]
+    ov["pins"] = [e for e in ov["pins"] if not (e["part"] == name and e["side"] == side)]
+    gone = [c for c in data.get("components", []) if _key(c) == name and c["s"] == side]
+    ov["components"] = [e for e in ov["components"] if not (e["was"] == name and e["side"] == side)]
+    data["components"] = [c for c in data.get("components", []) if c not in gone]
+    for c in gone:
+        for members in (data.get("parts") or {}).values():
+            if c["n"] in members:
+                members.remove(c["n"])
+    return {"removed": name}

@@ -51,9 +51,9 @@
   #ctools #cleardone:hover { background: #3a2320; }
   #ctools button:disabled { opacity: .4; cursor: default; background: #252a30; }
   #panel #ctools label { padding: 0; gap: 5px; }
-  #modebar { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: #aab2ba; }
+  #modebar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; font-size: 13px; color: #aab2ba; }
   .seg { display: inline-flex; border: 1px solid #3a424a; border-radius: 6px; overflow: hidden; }
-  .seg button { border: 0; border-radius: 0; padding: 4px 9px; font-size: 12px; }
+  .seg button { border: 0; border-radius: 0; padding: 4px 9px; font-size: 12px; white-space: nowrap; }
   .seg button + button { border-left: 1px solid #3a424a; }
   .seg button.on { background: #17404a; color: #9ff0ff; }
   #cinfo .chip.done { text-decoration: line-through; color: #4be37a; }
@@ -66,6 +66,11 @@
   #schbtn:hover, #info button.schem:hover { background: #24406a; }
   #info button.schem { margin-top: 8px; }
   #info .pinline { margin-top: 6px; }
+  form.pick .row { display: flex; flex: 1 1 100%; align-items: center; gap: 6px; }
+  form.pick .row input, form.pick .row select { flex: 0 0 auto; }
+  form.pick select { margin-left: auto; }
+  form.pick #pickfirst { width: 70px; margin-left: auto; }
+  button.delpart { margin-top: 6px; color: #ffb0a0; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
   .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
   .chip:hover { background: #17404a; color: #9ff0ff; }
@@ -446,6 +451,7 @@ function draw() {
   ctx.strokeStyle = theme.outline; ctx.lineWidth = 1.2 / view.s;
   ctx.stroke(outlinePath);
   if (namesOn || pinsOn && board.hasPins) drawPadNames(order);
+  if (pickPads.length) drawPicks();
 }
 // Net names in the pads of the nearest layer shown, sized to fit and only where they fit.
 const MIN_FONT = 7, MAX_FONT = 15, CHAR_W = 0.6;
@@ -641,6 +647,7 @@ function showSel(note, keepSearch) {
     info.appendChild(btn);
   }
   if (ADMIN && selGroups.length === 1 && selGroups[0].ids.length === 1) netEditor(selGroups[0].ids[0]);
+  if (ADMIN && padPart && padPart.pad && selGroups.length === 1 && selGroups[0].ids[0] === padPart.n) pinEditor(padPart);
   history.replaceState(null, '', '#net=' + selGroups.map(g => g.ids.join(',')).join(';'));
 }
 info.addEventListener('click', e => {
@@ -720,6 +727,151 @@ function compEditor(c, el) {
     c.o ? `Changed by hand, was “${esc(c.o)}”.` : 'Change the name, value or package of this part.',
     async v => done(await saveName({ kind: 'comp', key, side: c.s, name: v.name, value: v.value, package: v.package })),
     c.o && (async () => done(await saveName({ kind: 'comp', key, side: c.s, reset: true })))));
+  if (c.h) {                    // added by hand from pads: can be taken away again
+    const b = document.createElement('button');
+    b.className = 'delpart'; b.textContent = 'Remove this part';
+    b.title = 'This part was added by hand from its pads. Remove it, with its pin numbers.';
+    b.onclick = async () => {
+      if (!confirm(`Remove ${c.n}? It was added by hand.`)) return;
+      try { await saveName({ kind: 'delpart', name: key, side: c.s }); }
+      catch (e) { alert(e.message); return; }
+      board.components = board.components.filter(o => o !== c);
+      for (const list of Object.values(board.parts)) { const i = list.indexOf(c.n); if (i >= 0) list.splice(i, 1); }
+      selectComps(null); afterPartsChanged();
+    };
+    el.appendChild(b);
+  }
+}
+// ---- admin: pin numbers by hand, and parts made from pads ----
+function padUnder(x, y) {       // the pad under a board point, the side looked at first: {x, y, w, h, n}
+  for (const L of view.flip ? [...layers].reverse() : layers) {
+    if (!L.on || !L.pads.length) continue;
+    const p = L.pads.find(([px, py, w, h]) => Math.abs(x - px) <= w / 2 && Math.abs(y - py) <= h / 2);
+    if (p) return { x: p[0], y: p[1], w: p[2], h: p[3], n: p[4] };
+  }
+  return null;
+}
+function refreshPins() {        // pins changed: work out the pads' numbers again
+  board.pinGrid = null;
+  for (const L of layers) delete L.pins;
+  board.hasPins = board.components.some(c => c.pins && c.pins.length >= 4);
+  dirty = true;
+}
+function afterPartsChanged() {
+  if (!cats.length && board.components.length) { location.reload(); return; }     // the first part: set the parts tools up
+  board.compValue = Object.fromEntries(board.components.map(c => [c.n, [c.v, c.p].filter(Boolean).join(' ')]));
+  buildCats(); refreshCompList(); renderComps(); refreshPins();
+}
+function pinEditor(pp) {
+  const c = pp.c, f = editForm([['part', 'Part', c ? c.n : ''], ['pin', 'Pin number', pp.pin || '']],
+    'The pin number of this pad. Empty takes it away. Shown on parts with 4 or more pins.',
+    async v => {
+      const part = board.components.find(o => o.n === v.part);
+      if (!part) throw new Error(v.part ? `There is no part named ${v.part}: add it with Click picks › Pads.` : 'Give the part.');
+      const j = await saveName({ kind: 'pins', part: part.o || part.n, side: part.s, pads: [[pp.pad.x, pp.pad.y, v.pin]] });
+      setPins(part, j.pins); pp.c = part; pp.pin = v.pin; if (clickMode === 'net') showSel();
+    },
+    c && (async () => {
+      const j = await saveName({ kind: 'pins', part: c.o || c.n, side: c.s, pads: [[pp.pad.x, pp.pad.y, '']], reset: true });
+      setPins(c, j.pins); const p = pinAt(pp.pad.x, pp.pad.y); pp.pin = p && p[0] === c ? p[1] : ''; if (clickMode === 'net') showSel();
+    }));
+  f.classList.add('pins');
+  info.appendChild(f);
+}
+function setPins(c, pins) { if (pins && pins.length) c.pins = pins; else delete c.pins; refreshPins(); }
+
+let pickPads = [], pickMode = 'ccw';            // Pads mode: the pads picked, in the order clicked
+function togglePick(p) {
+  if (!p) return;
+  const i = pickPads.findIndex(q => Math.abs(q.x - p.x) < 0.002 && Math.abs(q.y - p.y) < 0.002);
+  if (i >= 0) pickPads.splice(i, 1); else pickPads.push(p);
+  renderPick(); dirty = true;
+}
+function pickNumbers(first) {   // the pin number each picked pad gets: around from the first pad, or in click order
+  const n = pickPads.length, order = pickPads.map((_, i) => i);
+  if (pickMode !== 'click' && n > 2) {
+    const pts = pickPads.map(p => toScreen(p.x, p.y));        // as seen on screen: from the part's own top on either side
+    const cx = pts.reduce((t, p) => t + p[0], 0) / n, cy = pts.reduce((t, p) => t + p[1], 0) / n;
+    const ang = pts.map(([x, y]) => Math.atan2(cy - y, x - cx)), dir = pickMode === 'ccw' ? 1 : -1, T = 2 * Math.PI;
+    const rel = i => ((dir * (ang[i] - ang[0])) % T + T) % T;
+    order.sort((i, j) => rel(i) - rel(j));
+  }
+  const out = new Array(n);
+  order.forEach((i, k) => { out[i] = String(first + k); });
+  return out;
+}
+function pickFirst() { const el = document.getElementById('pickfirst'); return Math.max(0, parseInt(el && el.value, 10) || 1); }
+function renderPick() {
+  if (clickMode !== 'pads') return;
+  if (!pickPads.length) {
+    info.innerHTML = '<b>Pads</b>: click the pads of one part, pin 1 first. Click a pad again to drop it.' +
+      '<div class="dim">Then name the part: an existing name renumbers its pins, a new name adds the part.</div>';
+    return;
+  }
+  const owners = new Set(pickPads.map(p => { const c = partUnder(p.x, p.y); return c ? c.n : ''; }));
+  const guess = owners.size === 1 ? [...owners][0] : '';
+  const old = document.getElementById('pickname');
+  const name = old ? old.value : guess, value = old ? document.getElementById('pickvalue').value : '';
+  const pkg = old ? document.getElementById('pickpkg').value : '', first = old ? pickFirst() : 1;
+  info.innerHTML = `<b>${pickPads.length} pad${pickPads.length > 1 ? 's' : ''} picked</b>` +
+    `<form class="edit pick"><input id="pickname" placeholder="Part name, e.g. U12" maxlength="60">` +
+    `<input id="pickvalue" placeholder="Value (new part)" maxlength="80"><input id="pickpkg" placeholder="Package (new part)" maxlength="80">` +
+    `<label class="row">Numbering <select id="pickmode"><option value="ccw">around, counter-clockwise</option>` +
+    `<option value="cw">around, clockwise</option><option value="click">in the order clicked</option></select></label>` +
+    `<label class="row">First number <input id="pickfirst" type="number" min="0" value="${first}"></label>` +
+    `<button id="picksave"></button><button type="button" id="pickclear">Clear</button>` +
+    `<div class="hint">Around: from the first pad clicked, as seen now; chips count counter-clockwise seen from their top.</div><div class="err"></div></form>`;
+  const f = info.querySelector('form'), nameEl = f.querySelector('#pickname');
+  nameEl.value = name; f.querySelector('#pickvalue').value = value; f.querySelector('#pickpkg').value = pkg;
+  f.querySelector('#pickmode').value = pickMode;
+  const label = () => {
+    const ex = board.components.find(c => c.n === nameEl.value.trim());
+    f.querySelector('#picksave').textContent = !nameEl.value.trim() ? 'Save' : ex ? `Number pins of ${ex.n}` : `Add part ${nameEl.value.trim()}`;
+  };
+  label();
+  nameEl.oninput = label;
+  f.querySelector('#pickmode').onchange = e => { pickMode = e.target.value; dirty = true; };
+  f.querySelector('#pickfirst').oninput = () => { dirty = true; };
+  f.querySelector('#pickclear').onclick = () => { pickPads = []; renderPick(); dirty = true; };
+  f.addEventListener('keydown', e => e.stopPropagation());
+  f.addEventListener('submit', async e => {
+    e.preventDefault();
+    f.querySelector('.err').textContent = '';
+    try { await savePick(nameEl.value.trim(), f.querySelector('#pickvalue').value.trim(), f.querySelector('#pickpkg').value.trim()); }
+    catch (err) { f.querySelector('.err').textContent = err.message; }
+  });
+}
+async function savePick(name, value, pkg) {
+  if (!name) throw new Error('Give the part a name.');
+  const nums = pickNumbers(pickFirst()), pads = pickPads.map((p, i) => [p.x, p.y, nums[i]]);
+  const ex = board.components.find(c => c.n === name);
+  if (ex) {
+    const j = await saveName({ kind: 'pins', part: ex.o || ex.n, side: ex.s, pads });
+    setPins(ex, j.pins);
+  } else {
+    const box = [Math.min(...pickPads.map(p => p.x - p.w / 2)), Math.min(...pickPads.map(p => p.y - p.h / 2)),
+                 Math.max(...pickPads.map(p => p.x + p.w / 2)), Math.max(...pickPads.map(p => p.y + p.h / 2))];
+    const c = await saveName({ kind: 'addpart', name, value, package: pkg, side: view.flip ? 'b' : 't', box, pads });
+    board.components.push(c);
+    for (const p of pickPads) if (p.n) { const list = board.parts[p.n] = board.parts[p.n] || []; if (!list.includes(c.n)) list.push(c.n); }
+    afterPartsChanged();
+  }
+  pickPads = []; renderPick(); dirty = true;
+  info.insertAdjacentHTML('beforeend', `<div class="dim" style="margin-top:6px">Saved ${esc(name)}.</div>`);
+}
+function drawPicks() {          // the picked pads, ringed, with the pin number each will get
+  const dpr = window.devicePixelRatio || 1, nums = pickNumbers(pickFirst());
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  pickPads.forEach((p, i) => {
+    const [ax, ay] = toScreen(p.x - p.w / 2, p.y - p.h / 2), [bx, by] = toScreen(p.x + p.w / 2, p.y + p.h / 2);
+    const x0 = Math.min(ax, bx) - 2, y0 = Math.min(ay, by) - 2, w = Math.abs(bx - ax) + 4, h = Math.abs(by - ay) + 4;
+    ctx.lineWidth = i === 0 ? 3 : 2; ctx.strokeStyle = i === 0 ? '#ff3b6b' : '#39e6ff';
+    ctx.strokeRect(x0, y0, w, h);
+    const f = Math.max(10, Math.min(16, Math.min(w, h) * 0.6));
+    ctx.font = `700 ${f}px sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff';
+    ctx.strokeText(nums[i], x0 + w / 2, y0 - f * 0.7); ctx.fillText(nums[i], x0 + w / 2, y0 - f * 0.7);
+  });
 }
 function refreshNetList() {
   const uniq = [...new Set(Object.values(board.names))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -779,6 +931,13 @@ const onSide = comps => comps.filter(c => c.s === (view.flip ? 'b' : 't') && !hi
 const tickKey = c => c.s + ':' + c.n;
 const isDone = c => ticked.has(tickKey(c));
 const hidden = c => hideDone && isDone(c) && !(compSel && compSel.one === c);   // a part picked by name always shows
+function addPadsMode(bar) {
+  if (!ADMIN || board.images || bar.querySelector('[data-m="pads"]')) return;
+  const b = document.createElement('button');
+  b.dataset.m = 'pads'; b.textContent = 'Pads';
+  b.title = 'Pick the pads of a part, then number its pins or add it as a new part';
+  bar.querySelector('#clickmode').appendChild(b);
+}
 function setDone(c, on) {
   if (on) ticked.add(tickKey(c)); else ticked.delete(tickKey(c));
   saveTicks(); renderComps(); dirty = true;
@@ -1038,16 +1197,19 @@ function boardClick(px, py, adding) {
     const n = pick(px, py);
     if (multiOn || adding) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
     const at = toBoard(px, py), pin = board.hasPins ? pinAt(...at) : null;
-    padPart = n ? { n, c: pin ? pin[0] : partUnder(...at), pin: pin && pin[1] } : null;      // the part whose pad was clicked, for its schematics button
+    padPart = n ? { n, c: pin ? pin[0] : partUnder(...at), pin: pin && pin[1], pad: padUnder(...at) } : null;     // the part whose pad was clicked
     return selectNet(n);
   }
+  if (clickMode === 'pads') return togglePick(padUnder(...toBoard(px, py)));
   const c = compUnder(...toBoard(px, py));
   if (!c) return;
   if (clickMode === 'tick') { setDone(c, !isDone(c)); hoverQueued || showTip(); return; }
   selectOne(c, false);          // part: show it in the list, leave the view where it is
 }
 function setClickMode(m) {
+  if (clickMode === 'pads' && m !== 'pads') { pickPads = []; info.textContent = idleText(); }
   clickMode = m;
+  if (m === 'pads') renderPick();
   for (const b of document.querySelectorAll('#clickmode button')) b.classList.toggle('on', b.dataset.m === m);
   cv.style.cursor = m === 'net' ? '' : 'pointer';
   hideTip(); dirty = true;
@@ -1326,6 +1488,15 @@ async function load() {
   board.parts = board.parts || {};
   board.components = Array.isArray(board.components) ? board.components : [];
   board.compValue = Object.fromEntries(board.components.map(c => [c.n, [c.v, c.p].filter(Boolean).join(' ')]));
+  if (!board.components.length && ADMIN && layers.some(L => L.pads.length)) {
+    // no parts yet: the admin can still make them from pads
+    const bar = document.getElementById('modebar');
+    bar.hidden = false;
+    bar.querySelector('[data-m="part"]').remove(); bar.querySelector('[data-m="tick"]').remove();
+    addPadsMode(bar);
+    bar.querySelectorAll('button').forEach(b => b.onclick = () => setClickMode(b.dataset.m));
+    setClickMode('net');
+  }
   if (board.components.length) {
     ticked = new Set(store.get('ticked.' + slug, []));
     buildCats(); renderComps();
@@ -1372,6 +1543,7 @@ function initCompTools() {
   const bar = document.getElementById('modebar');
   bar.hidden = false;
   if (board.images) bar.querySelector('[data-m="net"]').remove();     // picture boards have no nets
+  addPadsMode(bar);
   bar.querySelectorAll('button').forEach(b => b.onclick = () => setClickMode(b.dataset.m));
   setClickMode(board.images ? 'part' : 'net');
   document.getElementById('zoomparts').onclick = zoomToParts;

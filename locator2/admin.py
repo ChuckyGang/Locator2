@@ -368,7 +368,8 @@ def api_board_image(request: Request, slug: str, side: str):
 
 @app.post("/api/boards/{slug}/names")
 def api_rename(request: Request, slug: str, edit: dict = Body(...)):
-    """One rename from the viewer: {"kind": "net", "n", "anchor", "name"} or {"kind": "comp", "key", "side", ...}."""
+    """One edit from the viewer: {"kind": "net", "n", "anchor", "name"}, {"kind": "comp", "key", "side", ...},
+    {"kind": "pins", "part", "side", "pads": [[x, y, pin]]}, {"kind": "addpart", ...} or {"kind": "delpart", "name", "side"}."""
     ready_board(request, slug)
     with edit_lock:
         ready_board(request, slug)
@@ -382,6 +383,14 @@ def api_rename(request: Request, slug: str, edit: dict = Body(...)):
                 result = overrides.edit_component(data, ov, str(edit["key"]), edit.get("side"), edit.get("name", ""),
                                                   edit.get("value", ""), edit.get("package", ""),
                                                   reset=bool(edit.get("reset")))
+            elif edit.get("kind") == "pins":
+                result = overrides.edit_pins(data, ov, str(edit["part"]), edit.get("side"), edit["pads"],
+                                             reset=bool(edit.get("reset")))
+            elif edit.get("kind") == "addpart":
+                result = overrides.add_part(data, ov, edit.get("name", ""), edit.get("value", ""), edit.get("package", ""),
+                                            edit.get("side"), edit["box"], edit["pads"])
+            elif edit.get("kind") == "delpart":
+                result = overrides.remove_part(data, ov, str(edit["name"]), edit.get("side"))
             else:
                 raise ValueError("unknown kind of edit")
         except (KeyError, TypeError, ValueError) as e:

@@ -672,6 +672,7 @@ def main(src, out, silk_out=None, pads_only=False):
 
     # Names given by hand in the admin site go on top of whatever the files say.
     ov = overrides.load(Path(out).parent)
+    overrides.add_parts(components, ov)         # parts made from pads by hand, so they can be renamed like the rest
     renamed, lost = {}, overrides.apply_components(components, parts, ov)
     for e in ov["nets"]:
         pt, n = Point(e["x"], -e["y"]), None
@@ -783,6 +784,10 @@ def main(src, out, silk_out=None, pads_only=False):
     data = {"unit": "mm", "bbox": bbox, "silk": sorted(silk), "protected": bool(pads_only), "nets": len(net_id),
             "layers": out_layers, "holes": out_holes, "outline": outline,
             "names": names, "alts": alts, "parts": parts, "components": components, "renamed": renamed}
+    lost_pins = overrides.apply_pins(data, ov)     # pin numbers given by hand, and added parts on their nets
+    if lost_pins:
+        lay6_note = ((lay6_note + " ") if lay6_note else "") + \
+            f"{lost_pins} hand-made pin number(s) found no part and were left out."
     raw = json.dumps(data, separators=(",", ":")).encode()
     if str(out).endswith(".gz"):
         raw = gzip.compress(raw, 6)
