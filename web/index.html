@@ -62,8 +62,9 @@
   #cinfo:not(:empty) { padding-top: 8px; border-top: 1px solid #2c3238; }
   #cinfo b { color: #7fe9ff; }
   #cinfo .dim { color: #6c757d; font-size: 12px; }
-  #schbtn { display: block; width: 100%; margin-top: 6px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
-  #schbtn:hover { background: #24406a; }
+  #schbtn, #info button.schem { display: block; width: 100%; margin-top: 6px; background: #1c3150; border-color: #2f4f7a; color: #cfe0ff; }
+  #schbtn:hover, #info button.schem:hover { background: #24406a; }
+  #info button.schem { margin-top: 8px; }
   #cinfo .parts { margin-top: 6px; font-size: 12px; line-height: 1.8; max-height: 22vh; overflow: auto; }
   .chip { background: #252a30; border-radius: 3px; padding: 1px 4px; white-space: nowrap; cursor: pointer; }
   .chip:hover { background: #17404a; color: #9ff0ff; }
@@ -563,6 +564,15 @@ function showSel(note, keepSearch) {
   }
   if (note) html += `<div class="warn">${esc(note)}</div>`;
   info.innerHTML = html;
+  const pc = selGroups.length === 1 && padPart && padPart.c && selGroups[0].ids.length === 1 && selGroups[0].ids[0] === padPart.n && padPart.c;
+  const pnames = pc ? schemNames(pc) : [];
+  if (pnames.length) {              // a pad of a part in the schematic PDF was clicked: open the schematics at that part
+    const btn = document.createElement('button');
+    btn.className = 'schem'; btn.textContent = `Show ${pc.n} in schematics ↗`;
+    btn.title = `The pad clicked is on ${pc.n}: open the schematics there, in a window of its own`;
+    btn.onclick = () => openSchematic(pc.n, pnames.filter(k => k !== pc.n));
+    info.appendChild(btn);
+  }
   if (ADMIN && selGroups.length === 1 && selGroups[0].ids.length === 1) netEditor(selGroups[0].ids[0]);
   history.replaceState(null, '', '#net=' + selGroups.map(g => g.ids.join(',')).join(';'));
 }
@@ -851,6 +861,17 @@ function compUnder(x, y) {
   }
   return best;
 }
+let padPart = null;             // { n: net, c: part } from the last net click
+function partUnder(x, y) {      // the part under a board point, the side looked at first, else the other (through-hole parts)
+  const c = compUnder(x, y);
+  if (c || !board.components) return c;
+  let best = null, area = Infinity;
+  for (const o of board.components) {
+    const [x0, y0, x1, y1] = o.b, a = (x1 - x0) * (y1 - y0);
+    if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && a < area) { best = o; area = a; }
+  }
+  return best;
+}
 function compAt(x, y) {         // a located component under a board point, on the side being looked at
   if (!compSel) return null;
   const sideKey = view.flip ? 'b' : 't', pad = 3 / view.s;
@@ -948,6 +969,7 @@ function boardClick(px, py, adding) {
   if (clickMode === 'net') {
     const n = pick(px, py);
     if (multiOn || adding) return toggleNets([n]);      // add a net in its own colour, or drop it; empty board: nothing
+    padPart = n ? { n, c: partUnder(...toBoard(px, py)) } : null;      // the part whose pad was clicked, for its schematics button
     return selectNet(n);
   }
   const c = compUnder(...toBoard(px, py));
