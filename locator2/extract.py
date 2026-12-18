@@ -397,6 +397,37 @@ def exposed(shapes, copper):
     return [g for g in shapely.get_parts(bare) if g.geom_type == "Polygon" and g.area > 1e-6]
 
 
+def drawn_pads(pads, flashed, bare):
+    """Pads made of drawn lines or regions instead of a flash, found with the layout file's help: pads are its
+    pads on this layer, flashed the layer's pad shapes, bare the copper in the mask openings. The shape is the
+    bare copper there, or the layout file's own outline when that copper is not one pad by itself."""
+    flash_tree = STRtree(flashed) if flashed else None
+    bare_tree = STRtree(bare) if bare else None
+    at, found = {}, []          # at: index in bare -> the pads on it
+    for pad in pads:
+        pt = Point(pad["x"], pad["y"])
+        if flash_tree is not None and any(flashed[int(i)].intersects(pt) for i in flash_tree.query(pt)):
+            continue
+        hit = None
+        if bare_tree is not None:
+            hit = next((int(i) for i in bare_tree.query(pt) if bare[int(i)].intersects(pt)), None)
+        if hit is None:
+            found.append((pad, None))
+        elif flash_tree is None or not any(flashed[int(i)].area > bare[hit].area / 4
+                                           and bare[hit].intersects(flashed[int(i)].representative_point())
+                                           for i in flash_tree.query(bare[hit])):
+            at.setdefault(hit, []).append(pad)      # else: a pad of several shapes, one of them flashed, so known already
+    for i, own in at.items():
+        found += [(pad, bare[i] if len(own) == 1 else None) for pad in own]
+    out = []
+    for pad, shape in found:
+        if shape is None and len(pad["outline"]) >= 3:
+            shape = Polygon(pad["outline"])
+        if shape is not None and shape.is_valid and not shape.is_empty:
+            out.append(shape)
+    return out
+
+
 def main(src, out, silk_out=None, pads_only=False):
     src = Path(src)
     t0 = time.time()
@@ -530,7 +561,7 @@ def main(src, out, silk_out=None, pads_only=False):
             except Exception as e:      # a broken mask file only costs the pad colours
                 print(f"  mask {f.name} skipped: {e}", file=sys.stderr)
     bare = {}
-    out_layers = []
+    out_layers, nets_at = [], []
     for li, (name, f) in enumerate(layers):
         entries = [{"n": net_of(offset[li] + i),
                     "b": [round(p.bounds[0], 3), round(-p.bounds[3], 3),
@@ -561,6 +592,7 @@ def main(src, out, silk_out=None, pads_only=False):
         bare[li] = exposed(masks.get(name) or flashes[li], per_layer[li]) if name in ("top", "bottom") else []
         out_layers.append({"name": name, "islands": entries, "pads": pad_list(flashes[li], net_at),
                            "pp": "".join(poly_path(g) for g in bare[li])})
+        nets_at.append(net_at)
     out_holes = [[round(x, 3), round(-y, 3), round(d, 3), net_of(gi) if gi is not None else 0]
                  for (x, y, d), gi in zip(holes, hole_island)]
 
@@ -619,6 +651,11 @@ def main(src, out, silk_out=None, pads_only=False):
             pad["y"] += dy
             pad["outline"] = [(x + dx, y + dy) for x, y in pad["outline"]]
         lay_pads = lay["pads"]
+        for li, (name, _) in enumerate(layers):
+            if name in ("top", "bottom") and not kc:
+                drawn = drawn_pads([p for p in lay_pads if p["comp"] and not p["tht"] and p["layer"] == name],
+                                   flashes[li], bare[li])
+                out_layers[li]["pads"] += pad_list(drawn, nets_at[li])
         votes, members = {}, {}
         for pad in lay["pads"]:
             li = layer_index.get(pad["layer"])
