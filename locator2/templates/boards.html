@@ -3,7 +3,7 @@
 {% block body %}
 <header>
   <h1>Locator2{% if not local_mode %} admin{% endif %}</h1>
-  <nav>{% if local_mode %}<a href="/preview">Gallery</a>{% endif %}<a href="/settings">Settings</a>{% if not local_mode %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}</nav>
+  <nav>{% if local_mode and site_url %}<a href="{{ site_url }}" target="_blank">Open the normal site</a>{% endif %}<a href="/settings">Settings</a>{% if not local_mode %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}</nav>
 </header>
 {% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
 
@@ -16,7 +16,7 @@
   <input type="url" name="url" placeholder="Project page link, optional" maxlength="500">
   <input type="text" name="description" placeholder="Short description, optional" maxlength="300" size="40">
   <button class="primary">Upload</button>
-  <div class="muted">New boards start hidden: set them to Secret link or Public in the list.</div>
+  {% if not local_mode %}<div class="muted">New boards start hidden: set them to Secret link or Public in the list.</div>{% endif %}
   <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file or an IPC-D-356 netlist (.ipc, .d356, as most CAD programs write next to their Gerbers) adds net names and components; a netlist in the zip is found too. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Boardview: an OpenBoardView .brd file (Test_Link or BRDOUT) on its own makes a board of pads, parts and nets, no traces; next to Gerbers it names the nets. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
 
@@ -24,7 +24,7 @@
 <form class="card row" method="post" action="/boards/import" enctype="multipart/form-data">
   <label class="muted">Board export (.locator2.zip) <input type="file" name="export" accept=".zip" required></label>
   <button class="primary">Import</button>
-  <div class="muted">Imported boards start hidden too.</div>
+  {% if not local_mode %}<div class="muted">Imported boards start hidden too.</div>{% endif %}
   <div class="muted">A board exported from this or another Locator2 site. A full export brings its files, the names given by hand, title, link, description and its Pads-only setting, and is processed here again. A repair export brings pads, holes, silkscreen and names only: it is ready at once, stays pads only for good and cannot be reprocessed; its names can still be edited.</div>
 </form>
 
@@ -36,13 +36,13 @@
 {% if boards %}
 <div class="row" id="bfilterbar" style="margin-bottom:12px">
   <input type="search" id="bfilter" placeholder="Filter boards…" autocomplete="off" style="flex:0 1 300px">
-  <span class="seg" id="bvis">
+  <span class="seg" id="bvis"{% if local_mode %} style="display:none"{% endif %}>
     <button type="button" data-v="">All <span class="muted">{{ boards|length }}</span></button>
     <button type="button" data-v="1">Public <span class="muted">{{ boards|selectattr('public', 'equalto', 1)|list|length }}</span></button>
     <button type="button" data-v="2">Secret link <span class="muted">{{ boards|selectattr('public', 'equalto', 2)|list|length }}</span></button>
     <button type="button" data-v="0">Hidden <span class="muted">{{ boards|selectattr('public', 'equalto', 0)|list|length }}</span></button>
   </span>
-  <span class="seg" id="bsort" title="Order of the list">
+  <span class="seg" id="bsort" title="Order of the list"{% if local_mode %} style="display:none"{% endif %}>
     <button type="button" data-s="">Name</button>
     <button type="button" data-s="opens" title="Most opened on the public site first">Most opened</button>
     <button type="button" data-s="downloads" title="Most downloaded by visitors first">Most downloaded</button>
@@ -50,7 +50,7 @@
   <span class="muted" id="bshown"></span>
 </div>
 <table>
-  <tr><th>Board</th><th>Status</th><th>Details</th><th>Visible</th><th>Copper</th><th></th></tr>
+  <tr><th>Board</th><th>Status</th><th>Details</th>{% if not local_mode %}<th>Visible</th>{% endif %}<th>Copper</th><th></th></tr>
   {% for b in boards %}
   <tr class="brow" data-vis="{{ b.public }}" data-opens="{{ b.opens or 0 }}" data-downloads="{{ b.downloads or 0 }}" data-text="{{ (b.title ~ ' ' ~ b.slug ~ ' ' ~ (b.description or ''))|lower }}">
     <td>
@@ -107,6 +107,7 @@
       </form>
       {% endif %}
       {% endif %}</td>
+    {% if not local_mode %}
     <td>
       <form method="post" action="/boards/{{ b.slug }}/visibility">
         <select name="visibility" onchange="this.form.submit()"
@@ -129,6 +130,7 @@
       </div>
       {% endif %}
     </td>
+    {% endif %}
     <td>
       {% if b.sealed %}
       <span class="muted" title="Imported from a repair export: the traces were never sent here">Pads only<br>(sealed)</span>

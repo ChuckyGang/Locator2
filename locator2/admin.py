@@ -19,8 +19,9 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 # Local mode (the Windows program, python -m locator2.local): one person on their own PC. The site
 # listens on 127.0.0.1 only and needs no password; requests from anywhere else are still refused.
-LOCAL = os.environ.get("LOCATOR2_LOCAL") == "1"
+LOCAL = store.LOCAL
 templates.env.globals["local_mode"] = LOCAL
+templates.env.globals["site_url"] = os.environ.get("LOCATOR2_SITE_URL", "")     # local mode: the normal site
 
 app = FastAPI(title="Locator2 admin", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionMiddleware, secret_key=store.session_secret(), session_cookie="locator2_admin",
@@ -288,14 +289,6 @@ def preview(request: Request):
     if not logged_in(request):
         return redirect("/login")
     return HTMLResponse((WEB / "index.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
-
-
-@app.get("/api/local")
-def api_local(request: Request):
-    """Lets a second start of the Windows program find the one already running and just open the browser."""
-    if not LOCAL or not logged_in(request):
-        raise HTTPException(404)
-    return {"app": "locator2-local", "data": str(store.DATA)}
 
 
 @app.get("/api/site")

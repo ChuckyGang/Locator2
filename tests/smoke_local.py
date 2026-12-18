@@ -1,6 +1,6 @@
 """End-to-end check of a running local Locator2 (python -m locator2.local, or Locator2.exe).
 
-    python tests/smoke_local.py [http://127.0.0.1:8765]
+    python tests/smoke_local.py [http://127.0.0.1:8765]     (the normal site; it names the admin site)
 
 Without an address it looks for the program on the ports it picks from (8765 and up).
 
@@ -67,40 +67,37 @@ def find():
     sys.exit("no local Locator2 answers on ports 8765-8784")
 
 
-def main(base):
-    base = (base or find()).rstrip("/")
-    print("testing", base)
-    for _ in range(60):             # the program may still be starting
-        try:
-            page = get(base + "/").decode("utf-8")
-            break
-        except OSError:
-            time.sleep(1)
-    else:
-        sys.exit("Locator2 does not answer at " + base)
-    assert "Add a board" in page, "board list not shown (asked for a password?)"
-    assert "Log out" not in page
-    info = json.loads(get(base + "/api/local"))
-    print("running, data in", info["data"])
+def main(site):
+    site = (site or find()).rstrip("/")
+    info = json.loads(get(site + "/api/local"))
+    admin = info["admin"].rstrip("/")
+    print("normal site", site, "admin", admin, "data in", info["data"])
+    assert "<html" in get(site + "/").decode("utf-8").lower()
+
+    page = get(admin + "/").decode("utf-8")
+    assert "Add a board" in page, "admin board list not shown (asked for a password?)"
+    assert "Log out" not in page and "Secret link</option>" not in page, "server-only controls shown"
+    assert site + "/" in page, "no link to the normal site"
 
     title = f"Smoke test {int(time.time())}"
-    where, page = post_form(base + "/boards", {"title": title}, {"archive": ("sample.zip", sample_zip())})
+    where, page = post_form(admin + "/boards", {"title": title}, {"archive": ("sample.zip", sample_zip())})
     assert "msg=Upload" not in where, where
 
+    # New boards start hidden; locally the normal site shows them all the same.
     for _ in range(120):
-        boards = [b for b in json.loads(get(base + "/api/boards")) if b["title"] == title]
+        boards = [b for b in json.loads(get(site + "/api/boards")) if b["title"] == title]
         if boards:
             break
-        page = get(base + "/").decode("utf-8")
+        page = get(admin + "/").decode("utf-8")
         row = page[page.find(title):]
         row = row[:row.find("</tr>")]
         if '<td class="failed">' in row:
             sys.exit("processing failed:\n" + row[row.find('<td class="failed">'):][:1000])
         time.sleep(1)
     else:
-        sys.exit("the board did not get ready in time")
+        sys.exit("the board did not show on the normal site in time")
     slug = boards[0]["slug"]
-    raw = get(f"{base}/api/boards/{slug}/geometry")
+    raw = get(f"{site}/api/boards/{slug}/geometry")
     import gzip
     try:
         raw = gzip.decompress(raw)
@@ -111,8 +108,8 @@ def main(base):
     print(slug, "nets:", names)
     assert {"A", "B", "C", "D"} <= set(names), names
 
-    get(f"{base}/view?board={slug}")
-    get(f"{base}/preview")
+    get(f"{admin}/view?board={slug}")
+    get(f"{site}/?board={slug}")
     print("OK")
 
 

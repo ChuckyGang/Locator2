@@ -78,13 +78,22 @@ from the [latest build](https://github.com/ChuckyGang/Locator2/releases/tag/late
 Windows may warn that the program is from an unknown publisher, because it is
 not signed: click *More info*, then *Run anyway*.
 
-Starting Locator2 opens a small window and your web browser. Add boards there,
-the same way as in the admin site described above (Gerber zip, KiCad, board
-exports from other Locator2 sites). Leave the window open while you work;
-closing it stops Locator2. Starting it a second time just opens the browser again.
+Starting Locator2 opens a small window that shows two addresses, and opens the
+first one in your web browser:
 
-- There is no password: Locator2 only answers to this PC (address
-  `http://127.0.0.1:8765`), not to the network.
+- **Boards** (`http://127.0.0.1:8765`): the normal site, for looking at the
+  boards, finding nets and parts.
+- **Admin** (`http://127.0.0.1:8766`): add boards the same way as in the admin
+  site described above (Gerber zip, KiCad, board exports from other Locator2
+  sites), rename nets and parts, export.
+
+If a port is taken, the next free one is used; the window shows which. Leave
+the window open while you work; closing it stops Locator2. Starting it a second
+time just opens the browser again.
+
+- There is no password: Locator2 only answers to this PC, not to the network.
+- Every board shows on the normal site: Hidden, Secret link and Public only
+  matter on a server, so the admin page leaves them out.
 - Your boards are kept in `AppData\Local\Locator2` in your user folder. Copy
   that folder to back them up. Updating or uninstalling leaves it alone.
 - To update, run the newest `Locator2-Setup.exe` over the old one.

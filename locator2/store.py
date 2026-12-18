@@ -20,6 +20,9 @@ from . import overrides      # boardview and ipc356 load numpy and shapely: impo
 from .files import replace_file
 
 DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
+# Local mode (the Windows program, python -m locator2.local): one person on their own PC, both sites
+# on 127.0.0.1 only. There is nobody to hide boards from: every ready board shows on the normal site.
+LOCAL = os.environ.get("LOCATOR2_LOCAL") == "1"
 BOARDS = DATA / "boards"
 DB_PATH = DATA / "locator2.db"
 
@@ -156,7 +159,7 @@ def slugify(text):
 def list_boards(public_only=False):
     q = "SELECT * FROM boards"
     if public_only:
-        q += " WHERE public=1 AND status='ready'"
+        q += " WHERE status='ready'" if LOCAL else " WHERE public=1 AND status='ready'"
     with db() as con:
         return [dict(r) for r in con.execute(q + " ORDER BY title COLLATE NOCASE")]
 
@@ -761,7 +764,7 @@ def new_share_key(slug):
 
 def can_see(b, key=""):
     """Public boards for everyone, secret boards only with the key from their link."""
-    if b["public"] == 1:
+    if b["public"] == 1 or LOCAL:
         return True
     return b["public"] == SECRET and bool(b["share_key"]) and bool(key) and \
         hmac.compare_digest(str(key).encode(), b["share_key"].encode())

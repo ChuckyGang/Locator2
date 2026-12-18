@@ -1,8 +1,9 @@
 """Locator2 on your own PC: python -m locator2.local, or Locator2.exe on Windows.
 
-Runs the board manager (the admin site) on 127.0.0.1 only, with no password, keeps the
-boards in your user folder and opens the browser. One person, one PC: to put boards
-on the internet, set up the server as the README describes.
+Runs both sites on 127.0.0.1 only: the normal site (opened in the browser) and the
+admin site for adding and managing boards, with no password. Boards are kept in your
+user folder. One person, one PC: to put boards on the internet, set up the server as
+the README describes.
 
     Locator2.exe [--port N] [--data FOLDER] [--no-browser]
 """
@@ -30,11 +31,12 @@ def default_data_dir():
 
 
 def running_locator2(port):
-    """The data folder of a local Locator2 already answering on this port, else None."""
+    """What a local Locator2 already answering on this port says about itself (data folder,
+    admin address), else None."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/local", timeout=2) as r:
             info = json.load(r)
-        return info.get("data") if info.get("app") == "locator2-local" else None
+        return info if info.get("app") == "locator2-local" else None
     except (OSError, ValueError):
         return None
 
@@ -80,28 +82,44 @@ def main(argv=None):
     # Already running (started twice, or the window is just hidden): show it instead of starting again.
     for port in range(args.port, args.port + PORT_TRIES):
         other = running_locator2(port)
-        if other and Path(other) == data.resolve():
-            print(f"Locator2 is already running at http://127.0.0.1:{port}/")
+        if other and Path(other["data"]) == data.resolve():
+            print(f"Locator2 is already running.")
+            print(f"  Boards: http://127.0.0.1:{port}/")
+            print(f"  Admin:  {other.get('admin')}")
             if not args.no_browser:
                 webbrowser.open(f"http://127.0.0.1:{port}/")
             return
-    port = next((p for p in range(args.port, args.port + PORT_TRIES) if port_free(p)), None)
-    if port is None:
-        sys.exit(f"No free port between {args.port} and {args.port + PORT_TRIES - 1}; try --port.")
+    free = [p for p in range(args.port, args.port + PORT_TRIES) if port_free(p)][:2]
+    if len(free) < 2:
+        sys.exit(f"No two free ports between {args.port} and {args.port + PORT_TRIES - 1}; try --port.")
+    port, admin_port = free
+    url, admin_url = f"http://127.0.0.1:{port}/", f"http://127.0.0.1:{admin_port}/"
 
-    # Must be set before the site's modules are imported: they read them once.
+    # Must be set before the sites' modules are imported: they read them once.
     os.environ["LOCATOR2_DATA"] = str(data)
     os.environ["LOCATOR2_LOCAL"] = "1"
+    os.environ["LOCATOR2_SITE_URL"] = url
+    os.environ["LOCATOR2_ADMIN_URL"] = admin_url
     import uvicorn
-    from locator2 import admin
+    from locator2 import admin, public
 
-    url = f"http://127.0.0.1:{port}/"
-    print(f"Locator2 is running at {url}")
+    print()
+    print("Locator2 is running. Open it in your web browser:")
+    print()
+    print(f"  Boards: {url}")
+    print(f"     look at the boards, find nets and parts")
+    print()
+    print(f"  Admin:  {admin_url}")
+    print(f"     add boards, rename nets and parts, export")
+    print()
     print(f"Boards are kept in {admin.store.DATA}")
     print("Leave this window open while you use Locator2; close it to stop.")
+    # The admin site in a thread of its own; the normal site in the main thread, which gets Ctrl+C.
+    admin_server = uvicorn.Server(uvicorn.Config(admin.app, host="127.0.0.1", port=admin_port, log_level="warning"))
+    threading.Thread(target=admin_server.run, daemon=True).start()
     if not args.no_browser:
         threading.Thread(target=open_when_up, args=(url, port), daemon=True).start()
-    uvicorn.run(admin.app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(public.app, host="127.0.0.1", port=port, log_level="warning")
 
 
 def entry():

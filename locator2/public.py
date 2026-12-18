@@ -61,6 +61,14 @@ def schematic_url(b, key=""):
     return link
 
 
+@app.get("/api/local")
+def local():
+    """Local mode only: lets a second start of the Windows program find the one already running."""
+    if not store.LOCAL:
+        raise HTTPException(404)
+    return {"app": "locator2-local", "data": str(store.DATA), "admin": os.environ.get("LOCATOR2_ADMIN_URL", "")}
+
+
 @app.get("/api/site")
 def site():
     return store.site_settings()
