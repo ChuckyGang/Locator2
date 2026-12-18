@@ -2,8 +2,8 @@
 {% block head %}{% if busy %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
 {% block body %}
 <header>
-  <h1>Locator2 admin</h1>
-  <nav><a href="/settings">Settings</a><form method="post" action="/logout"><button>Log out</button></form></nav>
+  <h1>Locator2{% if not local_mode %} admin{% endif %}</h1>
+  <nav>{% if local_mode %}<a href="/preview">Gallery</a>{% endif %}<a href="/settings">Settings</a>{% if not local_mode %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}</nav>
 </header>
 {% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
 
@@ -29,7 +29,7 @@
 </form>
 
 <h2>Boards</h2>
-{% if not public_address and boards|selectattr('share_link')|list %}
+{% if not local_mode and not public_address and boards|selectattr('share_link')|list %}
 <div class="muted" style="margin-bottom:10px">Secret links are copied without the site address: set it under <a href="/settings">Settings</a>.</div>
 {% endif %}
 <div class="card">

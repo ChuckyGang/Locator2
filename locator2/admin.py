@@ -17,6 +17,11 @@ from . import overrides, store
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
+# Local mode (the Windows program, python -m locator2.local): one person on their own PC. The site
+# listens on 127.0.0.1 only and needs no password; requests from anywhere else are still refused.
+LOCAL = os.environ.get("LOCATOR2_LOCAL") == "1"
+templates.env.globals["local_mode"] = LOCAL
+
 app = FastAPI(title="Locator2 admin", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionMiddleware, secret_key=store.session_secret(), session_cookie="locator2_admin",
                    same_site="strict", max_age=12 * 3600)
@@ -26,6 +31,8 @@ edit_lock = threading.Lock()        # one name edit at a time: each rewrites the
 
 
 def logged_in(request):
+    if LOCAL:
+        return request.client is not None and request.client.host in ("127.0.0.1", "::1")
     return request.session.get("admin") is True
 
 
@@ -35,6 +42,8 @@ def redirect(url):
 
 @app.get("/login")
 def login_form(request: Request):
+    if LOCAL:
+        return redirect("/")
     return templates.TemplateResponse(request, "login.html",
                                       {"error": None, "no_password": store.get_setting("admin_password") is None})
 
@@ -79,7 +88,7 @@ def settings(request: Request, msg: str = ""):
         return redirect("/login")
     return templates.TemplateResponse(request, "settings.html", {
         "msg": msg, "public_address": store.get_setting("public_address") or "",
-        "site": store.site_settings(), "defaults": store.SITE_DEFAULTS, "themes": store.THEMES})
+        "site": store.site_settings(), "defaults": store.SITE_DEFAULTS, "themes": store.THEMES, "data_dir": str(store.DATA)})
 
 
 @app.post("/settings/site")
@@ -279,6 +288,14 @@ def preview(request: Request):
     if not logged_in(request):
         return redirect("/login")
     return HTMLResponse((WEB / "index.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/local")
+def api_local(request: Request):
+    """Lets a second start of the Windows program find the one already running and just open the browser."""
+    if not LOCAL or not logged_in(request):
+        raise HTTPException(404)
+    return {"app": "locator2-local", "data": str(store.DATA)}
 
 
 @app.get("/api/site")

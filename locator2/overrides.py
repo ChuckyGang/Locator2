@@ -18,6 +18,7 @@ hand has a name, value, package, side and box; its pads are its pin entries.
 import json
 import re
 from pathlib import Path
+from .files import replace_file
 
 FILE = "names.json"
 MAX_ENTRIES = 20000
@@ -87,7 +88,7 @@ def clean(raw):
 
 def load(board_dir):
     try:
-        return clean(json.loads((Path(board_dir) / FILE).read_text()))
+        return clean(json.loads((Path(board_dir) / FILE).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return empty()
 
@@ -95,8 +96,8 @@ def load(board_dir):
 def save(board_dir, ov):
     path = Path(board_dir) / FILE
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(ov, indent=1))
-    tmp.replace(path)
+    tmp.write_text(json.dumps(ov, indent=1), encoding="utf-8")
+    replace_file(tmp, path)
 
 
 def same_anchor(a, b):

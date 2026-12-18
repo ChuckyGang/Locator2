@@ -1,11 +1,12 @@
 {% extends "base.html" %}
 {% block body %}
 <header>
-  <h1>Locator2 admin · Settings</h1>
-  <nav><a href="/">Boards</a><form method="post" action="/logout"><button>Log out</button></form></nav>
+  <h1>Locator2{% if not local_mode %} admin{% endif %} · Settings</h1>
+  <nav><a href="/">Boards</a>{% if not local_mode %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}</nav>
 </header>
 {% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
 
+{% if not local_mode %}
 <h2>Public site</h2>
 <form class="card settings" method="post" action="/settings/address">
   <label><span>Public site address</span>
@@ -13,6 +14,8 @@
   <div class="muted" style="margin-bottom:12px">The address people use to reach the public site. Secret links are copied with it in front, ready to paste and send.</div>
   <button class="primary">Save</button>
 </form>
+
+{% endif %}
 
 <h2>Front page and colours</h2>
 <form class="card settings" method="post" action="/settings/site">
@@ -26,6 +29,7 @@
   <button class="primary">Save</button>
 </form>
 
+{% if not local_mode %}
 <h2>Admin password</h2>
 <form class="card settings" method="post" action="/settings/password">
   <label><span>Current password</span><input type="password" name="current" required autocomplete="current-password"></label>
@@ -33,4 +37,9 @@
   <label><span>New password again</span><input type="password" name="again" required minlength="8" autocomplete="new-password"></label>
   <button class="primary">Change password</button>
 </form>
+{% endif %}
+{% if local_mode %}
+<h2>Your boards</h2>
+<div class="card muted">Locator2 keeps its boards in <code>{{ data_dir }}</code>. Copy that folder to back them up; it is not removed when Locator2 is uninstalled.</div>
+{% endif %}
 {% endblock %}

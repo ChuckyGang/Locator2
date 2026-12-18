@@ -64,6 +64,38 @@ else does this pin go?", but it works for any board you have Gerbers for.
     site, so the data never depends on one site staying up. A board shown with
     traces gives its full export; a protected board only its repair export.
 
+## Windows: Locator2 on your own PC
+
+For looking at boards on your own PC, no server needed. Download one of these
+from the [latest build](https://github.com/ChuckyGang/Locator2/releases/tag/latest):
+
+- **[Locator2-Setup.exe](https://github.com/ChuckyGang/Locator2/releases/download/latest/Locator2-Setup.exe)**:
+  run it and click through. It installs for your user only, so it needs no
+  administrator rights, and adds Locator2 to the Start menu.
+- **[Locator2-Windows-portable.zip](https://github.com/ChuckyGang/Locator2/releases/download/latest/Locator2-Windows-portable.zip)**:
+  unzip it anywhere (a USB stick works) and run `Locator2.exe` in the folder.
+
+Windows may warn that the program is from an unknown publisher, because it is
+not signed: click *More info*, then *Run anyway*.
+
+Starting Locator2 opens a small window and your web browser. Add boards there,
+the same way as in the admin site described above (Gerber zip, KiCad, board
+exports from other Locator2 sites). Leave the window open while you work;
+closing it stops Locator2. Starting it a second time just opens the browser again.
+
+- There is no password: Locator2 only answers to this PC (address
+  `http://127.0.0.1:8765`), not to the network.
+- Your boards are kept in `AppData\Local\Locator2` in your user folder. Copy
+  that folder to back them up. Updating or uninstalling leaves it alone.
+- To update, run the newest `Locator2-Setup.exe` over the old one.
+- Options, for a shortcut or the command line: `--port N`, `--data FOLDER`
+  (keep the boards somewhere else, e.g. next to the portable program) and
+  `--no-browser`.
+
+This is for one person on one PC. To put boards on the internet for others,
+set up a server as described below; making the Windows program reachable
+from outside is not supported.
+
 ## Running it with Docker
 
 The easiest way to run your own Locator2 site. A ready image is built for PCs
@@ -284,13 +316,20 @@ another site, use **Export full** in the admin site instead.
 
 ### Running it on your own computer
 
-For trying it out or working on the code, no services are needed:
+On Windows, use the program above. On Linux or a Mac, the same thing runs from
+a copy of the code (boards go to `~/.local/share/locator2`, the browser opens by itself):
 
 ```sh
 git clone https://github.com/ChuckyGang/Locator2.git
 cd Locator2
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m locator2.local
+```
+
+For working on the code with both sites as on a server, no services are needed:
+
+```sh
 .venv/bin/python -m locator2.cli set-password       # data goes to ./var
 .venv/bin/uvicorn locator2.admin:app --port 8081 &
 .venv/bin/uvicorn locator2.public:app --port 8080

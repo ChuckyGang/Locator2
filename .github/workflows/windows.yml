@@ -1,0 +1,117 @@
+# Builds Locator2 for Windows: Locator2-Setup.exe (installer) and Locator2-Windows-portable.zip.
+# Each build is tested on real Windows: the program, then the installed program, must take a
+# small board through upload and processing. Pushes to main update the rolling "latest" release;
+# v* tags make a release of their own.
+name: Windows program
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+
+      - name: Build the program
+        run: pyinstaller --noconfirm packaging/windows/locator2.spec
+
+      - name: Test the program
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\Locator2\Locator2.exe -ArgumentList '--no-browser','--data',"$env:RUNNER_TEMP\l2data" `
+                 -RedirectStandardOutput out.txt -RedirectStandardError err.txt -PassThru -NoNewWindow
+          python tests/smoke_local.py
+          $ok = $LASTEXITCODE
+          Stop-Process -Id $p.Id -Force
+          Get-Content out.txt, err.txt
+          exit $ok
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.Substring(1) }
+          else { $v = (Get-Date -Format 'yyyy.M.d') + ".$env:GITHUB_RUN_NUMBER" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6"
+            if (-not (Test-Path "$iscc\ISCC.exe")) { choco install innosetup -y --no-progress }
+            $env:PATH += ";$iscc"
+          }
+          iscc /DAppVersion=${{ steps.v.outputs.version }} packaging\windows\locator2.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\Locator2 -DestinationPath dist\Locator2-Windows-portable.zip
+          Get-ChildItem dist\*.exe, dist\*.zip
+
+      - name: Test the installer
+        shell: pwsh
+        run: |
+          Start-Process dist\Locator2-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Locator2\Locator2.exe"
+          if (-not (Test-Path $exe)) { Write-Error "not installed at $exe"; exit 1 }
+          $p = Start-Process $exe -ArgumentList '--no-browser' -PassThru
+          python tests/smoke_local.py
+          $ok = $LASTEXITCODE
+          if (-not (Test-Path "$env:LOCALAPPDATA\Locator2\locator2.db")) { Write-Error "boards not in AppData\Local\Locator2"; $ok = 1 }
+          Stop-Process -Id $p.Id -Force
+          Start-Sleep 2
+          Start-Process "$env:LOCALAPPDATA\Programs\Locator2\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 3
+          if (Test-Path $exe) { Write-Error "uninstall left the program"; $ok = 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Locator2\locator2.db")) { Write-Error "uninstall removed the boards"; $ok = 1 }
+          exit $ok
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: locator2-windows
+          path: |
+            dist/Locator2-Setup.exe
+            dist/Locator2-Windows-portable.zip
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: locator2-windows
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "Locator2 $tag" --notes "Locator2 $tag"
+            gh release upload "$tag" dist/* --clobber
+          else
+            git tag -f latest && git push -f origin latest
+            gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "Rolling build from main"
+            gh release edit latest --notes "Rolling build from main, commit ${GITHUB_SHA::7}. Windows: Locator2-Setup.exe (installs for your user, no admin rights needed) or Locator2-Windows-portable.zip (unzip and run Locator2.exe). See the README for how to use it."
+            gh release upload latest dist/* --clobber
+          fi

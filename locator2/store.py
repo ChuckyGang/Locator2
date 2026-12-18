@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import boardview, ipc356, overrides
+from .files import replace_file
 
 DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
 BOARDS = DATA / "boards"
@@ -187,7 +188,7 @@ def write_geometry(slug, data):
     out = geometry_path(slug)
     tmp = out.with_suffix(".edit.gz")
     tmp.write_bytes(gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6))
-    tmp.replace(out)
+    replace_file(tmp, out)
     with db() as con:
         con.execute("UPDATE boards SET named=? WHERE slug=?", (len(data.get("names", {})), slug))
 
@@ -244,7 +245,7 @@ def _save_given(slug, stem, data, allowed, limit, what):
     tmp.write_bytes(data)
     if old is not None:
         old.unlink()
-    tmp.replace(BOARDS / slug / f"{stem}.{kind}")
+    replace_file(tmp, BOARDS / slug / f"{stem}.{kind}")
 
 
 def save_picture(slug, data):
@@ -294,8 +295,8 @@ def schematic_index(slug, rebuild=False):
         except Exception as e:          # a PDF it cannot read: no parts to show, the file itself still opens
             idx = {"pages": [], "refs": {}, "error": str(e)[:200]}
         tmp = out.with_name(f"{out.name}.{secrets.token_hex(4)}")      # two visitors may build it at once
-        tmp.write_text(json.dumps(idx, separators=(",", ":")))
-        tmp.replace(out)
+        tmp.write_text(json.dumps(idx, separators=(",", ":")), encoding="utf-8")
+        replace_file(tmp, out)
     return out
 
 
@@ -557,9 +558,13 @@ def is_pads_only(path):
 
 def run_extract(src, out, silk_out, pads_only):
     """Run the extractor in its own process; returns its summary. Hand-made names are read from out's folder."""
+    # UTF-8 mode: files are read as UTF-8 as on Linux, also on Windows (whose default is cp1252).
+    # In the Windows program sys.executable is Locator2.exe itself, which runs the extractor when
+    # started this way (see locator2.local).
     r = subprocess.run([sys.executable, "-m", "locator2.extract", str(src), str(out), str(silk_out),
                         *(["pads-only"] if pads_only else [])],
-                       capture_output=True, text=True, timeout=1800)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800,
+                       env={**os.environ, "PYTHONUTF8": "1"})
     if r.returncode != 0:
         raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -688,11 +693,11 @@ def _process(slug):
     try:
         # A protected board gets a pads-only file; the full copper is never written to the public data.
         info = run_extract(BOARDS / slug / "src", tmp, silk_tmp, pads_only=bool(get_board(slug)["protected"]))
-        tmp.replace(out)
+        replace_file(tmp, out)
         if thumb_tmp.exists():
-            thumb_tmp.replace(thumb_path(slug))
+            replace_file(thumb_tmp, thumb_path(slug))
         if silk_tmp.exists():
-            silk_tmp.replace(silk_path(slug))
+            replace_file(silk_tmp, silk_path(slug))
         else:
             silk_path(slug).unlink(missing_ok=True)
         with db() as con:
