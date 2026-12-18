@@ -25,7 +25,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts,
     # UTF-8 mode: files are read as UTF-8 as on the Linux server, not in the Windows code page.
-    [("X utf8_mode=1", None, "OPTION")],
+    [("X utf8", None, "OPTION")],          # "X utf8_mode=1" is silently ignored
     exclude_binaries=True,
     name="Locator2",
     console=True,           # the window shows the address and stops Locator2 when closed
