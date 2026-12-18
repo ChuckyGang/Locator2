@@ -80,7 +80,11 @@ def main(argv=None):
     data = Path(args.data).expanduser() if args.data else default_data_dir()
 
     # Already running (started twice, or the window is just hidden): show it instead of starting again.
+    # Only ports in use are asked: on Windows a connection to a port nobody listens on takes
+    # about two seconds to fail, which over all the ports made the start some 40 s slow.
     for port in range(args.port, args.port + PORT_TRIES):
+        if port_free(port):
+            continue
         other = running_locator2(port)
         if other and Path(other["data"]) == data.resolve():
             print(f"Locator2 is already running.")

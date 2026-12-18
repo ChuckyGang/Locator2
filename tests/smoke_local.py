@@ -11,6 +11,7 @@ Windows' default encoding.
 """
 import io
 import json
+import socket
 import sys
 import time
 import urllib.request
@@ -52,11 +53,22 @@ def get(url, timeout=60):
         return r.read()
 
 
+def port_free(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 def find():
     """The address of a local Locator2: it takes the first free port from 8765 up."""
     t0 = time.time()
     for _ in range(90):             # the program may still be starting
         for port in range(8765, 8785):
+            if port_free(port):
+                continue            # nobody listens: asking would take ~2 s to fail on Windows
             try:
                 if json.loads(get(f"http://127.0.0.1:{port}/api/local", 1)).get("app") == "locator2-local":
                     print(f"answered after {time.time() - t0:.1f} s")
