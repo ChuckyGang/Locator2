@@ -54,10 +54,12 @@ def get(url, timeout=60):
 
 def find():
     """The address of a local Locator2: it takes the first free port from 8765 up."""
+    t0 = time.time()
     for _ in range(90):             # the program may still be starting
         for port in range(8765, 8785):
             try:
                 if json.loads(get(f"http://127.0.0.1:{port}/api/local", 1)).get("app") == "locator2-local":
+                    print(f"answered after {time.time() - t0:.1f} s")
                     return f"http://127.0.0.1:{port}"
             except (OSError, ValueError):
                 pass

@@ -66,6 +66,14 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
             stream.reconfigure(line_buffering=True)     # show the address at once, also when logged to a file
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW("Locator2")
+        except (OSError, AttributeError):
+            pass
+    # The first start after installing can take a while (Windows checks the new files): say so at once.
+    print("Starting Locator2, please wait...")
 
     data = Path(args.data).expanduser() if args.data else default_data_dir()
 

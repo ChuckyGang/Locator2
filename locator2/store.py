@@ -16,7 +16,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import boardview, ipc356, overrides
+from . import overrides      # boardview and ipc356 load numpy and shapely: imported where used, for a quick start
 from .files import replace_file
 
 DATA = Path(os.environ.get("LOCATOR2_DATA", "./var")).resolve()
@@ -343,6 +343,7 @@ def unpack_zip(fileobj, dest):
         # A bare boardview file: a board of pads, parts and nets
         with open(dest / "board.brd", "wb") as out:
             shutil.copyfileobj(fileobj, out)
+        from . import boardview
         if not boardview.looks_like(dest / "board.brd"):
             raise ValueError("not a zip archive, KiCad board or boardview file")
         return
@@ -379,6 +380,7 @@ def save_lay6(slug, fileobj, filename="board.lay6"):
     tmp = src / ".upload.tmp"
     with open(tmp, "wb") as out:
         shutil.copyfileobj(fileobj, out)
+    from . import boardview, ipc356
     if filename.lower().endswith(".lay6"):
         same, target = (lambda f: f.suffix.lower() == ".lay6"), "board.lay6"
     elif boardview.looks_like(tmp):
@@ -388,11 +390,12 @@ def save_lay6(slug, fileobj, filename="board.lay6"):
     for old in src.iterdir():
         if old.is_file() and old != tmp and same(old):
             old.unlink()
-    tmp.rename(src / target)
+    replace_file(tmp, src / target)
 
 
 def netlist(slug):
     """An IPC-D-356A netlist of what the board publishes, as text."""
+    from . import ipc356
     b = get_board(slug)
     data = json.loads(gzip.decompress(geometry_path(slug).read_bytes()))
     return ipc356.write(data, b["title"], b["copper_layers"] or 0)
@@ -400,6 +403,7 @@ def netlist(slug):
 
 def boardview_file(slug):
     """An OpenBoardView (.brd) file of what the board publishes, as text. Needs the board's parts."""
+    from . import boardview
     return boardview.write(json.loads(gzip.decompress(geometry_path(slug).read_bytes())))
 
 
