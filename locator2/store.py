@@ -566,7 +566,9 @@ def run_extract(src, out, silk_out, pads_only):
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800,
                        env={**os.environ, "PYTHONUTF8": "1"})
     if r.returncode != 0:
-        raise RuntimeError((r.stderr.strip().splitlines() or ["extraction failed"])[-1])
+        # The last line says what went wrong; the Windows program adds a line of its own after it.
+        lines = [l for l in r.stderr.strip().splitlines() if not l.startswith("[PYI-")]
+        raise RuntimeError((lines or ["extraction failed"])[-1])
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 

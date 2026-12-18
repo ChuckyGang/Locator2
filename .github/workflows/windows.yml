@@ -42,6 +42,11 @@ jobs:
           $ok = $LASTEXITCODE
           Stop-Process -Id $p.Id -Force
           Get-Content out.txt, err.txt
+          if ($ok) {
+            # run the extractor by hand on the uploaded board, for its whole error message
+            $src = Get-ChildItem "$env:RUNNER_TEMP\l2data\boards\*\src" | Select-Object -First 1
+            dist\Locator2\Locator2.exe -m locator2.extract $src.FullName "$env:RUNNER_TEMP\g.json.gz" "$env:RUNNER_TEMP\s.json.gz"
+          }
           exit $ok
 
       - name: Version
