@@ -1,5 +1,8 @@
 # Locator2
 
+**Live site: <https://locator2.reamiga.info/>** — it always runs the latest
+version pushed here.
+
 A web site for repairing circuit boards. Upload a board's Gerber files (or a
 KiCad board), and anyone with a browser can click a pad, hole or trace and see
 every place on the board that is connected to it, find parts by name, and read
