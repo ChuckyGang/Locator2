@@ -242,7 +242,7 @@ def board(path):
     ys = [p["y"] for p in lay["pads"]]
     m = 2.0
     x0, y0, x1, y1 = min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m
-    outline = [[x0, -y0, x1, -y0], [x1, -y0, x1, -y1], [x1, -y1, x0, -y1], [x0, -y1, x0, -y0]]
+    outline = [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]]     # board axes, like kicad.read
     layers = [(side, shapes[side], list(shapes[side])) for side in ("top", "bottom") if shapes[side]]
     return {"layers": layers, "holes": holes, "outline": [[round(v, 3) for v in s] for s in outline],
             "silk": {}, "pads": lay["pads"], "components": lay["components"], "version": 0, "unfilled": 0,

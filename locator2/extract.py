@@ -469,7 +469,7 @@ def outline_segments(src, kc):
     """The board outline as line segments in Gerber axes (y up): the KiCad board's edge, or the outline
     Gerber's lines and arcs."""
     if kc:
-        return [((x1, -y1), (x2, -y2)) for x1, y1, x2, y2 in kc["outline"]]
+        return [((x1, y1), (x2, y2)) for x1, y1, x2, y2 in kc["outline"]]      # already in these axes
     segs = []
     for f in sorted(src.iterdir()):
         if not (f.is_file() and "outline" in f.name.lower()):
@@ -491,6 +491,7 @@ def outline_segments(src, kc):
 
 
 BOARD_EDGE = 0.05       # mm: copper this close outside the outline is still kept (the edge is a drawn line)
+OUTLINE_GAP = 0.25      # mm: gaps up to twice this between outline lines that should meet are closed
 
 
 def board_shape(segs, copper_bounds):
@@ -500,15 +501,35 @@ def board_shape(segs, copper_bounds):
     if len(segs) < 3:
         return None
     lines = shapely.set_precision(shapely.multilinestrings([[a, b] for a, b in segs if a != b]), 0.005)
-    faces = [g for g in shapely.get_parts(shapely.polygonize([unary_union(lines)]))
-             if g.geom_type == "Polygon" and g.area > 1]
-    if not faces:
-        return None
-    outer = max(faces, key=lambda g: Polygon(g.exterior).area)
-    # Faces inside it that are not part of it are the cut-outs: polygonize already leaves them as its holes.
+    lines = unary_union(lines)
     x0, y0, x1, y1 = copper_bounds
-    if outer.intersection(box(x0, y0, x1, y1)).area < 0.5 * (x1 - x0) * (y1 - y0):
-        return None         # most of the copper would go: this outline is not the board's
+    copper_box = box(x0, y0, x1, y1)
+
+    def fits(shape):
+        """Not a panel frame or a drawing elsewhere: most of the copper is on it."""
+        return shape.intersection(copper_box).area >= 0.5 * copper_box.area
+
+    faces = [g for g in shapely.get_parts(shapely.polygonize([lines])) if g.geom_type == "Polygon" and g.area > 1]
+    if faces:
+        # Faces inside the largest one that are not part of it are the cut-outs: polygonize leaves them as its holes.
+        outer = max(faces, key=lambda g: Polygon(g.exterior).area)
+        if fits(outer):
+            return outer.buffer(BOARD_EDGE, quad_segs=2)
+    # The lines do not quite meet (a corner drawn a few hundredths off): draw them thick so the gaps close,
+    # take the areas they then enclose and grow those back by as much.
+    thick = lines.buffer(OUTLINE_GAP, quad_segs=4)
+    inner = [Polygon(r) for g in shapely.get_parts(thick) if g.geom_type == "Polygon" for r in g.interiors]
+    inner = [g for g in inner if g.area > 1]
+    if not inner:
+        return None
+    outer = max(inner, key=lambda g: g.area)
+    shapely.prepare(outer)
+    cutouts = [g for g in inner if g is not outer and outer.contains(g)]
+    outer = outer.buffer(OUTLINE_GAP, quad_segs=4)
+    if cutouts:
+        outer = outer.difference(unary_union(cutouts).buffer(OUTLINE_GAP, quad_segs=4))
+    if not fits(outer):
+        return None
     return outer.buffer(BOARD_EDGE, quad_segs=2)
 
 
@@ -914,7 +935,7 @@ def main(src, out, silk_out=None, pads_only=False):
         print(f"  thumbnail failed: {e}", file=sys.stderr)
     bbox = [round(allb[0], 3), round(-allb[3], 3), round(allb[2], 3), round(-allb[1], 3)]
 
-    outline = list(kc["outline"]) if kc else []
+    outline = [[x1, -y1, x2, -y2] for x1, y1, x2, y2 in kc["outline"]] if kc else []     # the viewer's axes
     for f in src.iterdir():
         if not kc and "outline" in f.name.lower():
             for obj in GerberFile.open(f).objects:
