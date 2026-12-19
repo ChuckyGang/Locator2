@@ -316,16 +316,53 @@ def silk_side(filename):
     return next((side for pat, side in SILK_PATTERNS if re.search(pat, n)), None)
 
 
-def silk_layer(path):
-    """Silkscreen as drawing instructions, not merged copper: stroked lines grouped by pen width, plus filled shapes."""
+def silk_layer(path, board=None):
+    """Silkscreen as drawing instructions, not merged copper: stroked lines grouped by pen width, plus filled shapes.
+    With board, the board's shape, what is printed off the board is left out."""
     def pt(x, y):
         return f"{x:.2f} {-y:.2f}"
+
+    def on_board(points):
+        """The runs of a polyline that lie on the board, as point lists."""
+        line = LineString(points)
+        if board.contains(line):
+            return [points]
+        cut = line.intersection(board)
+        return [list(g.coords) for g in shapely.get_parts(cut) if g.geom_type == "LineString" and len(g.coords) > 1]
 
     strokes, fills, last = {}, [], {}
     for obj in GerberFile.open(path).objects:
         for p in obj.to_primitives("mm"):
             if not p.polarity_dark:
                 continue
+            if board is not None and not isinstance(p, gp.Circle):
+                if isinstance(p, (gp.Arc, gp.Line)):
+                    w = round(p.width, 3)
+                    pts = (list(approximate_arc(p.cx, p.cy, p.x1, p.y1, p.x2, p.y2, p.clockwise, max_error=ARC_ERR))
+                           if isinstance(p, gp.Arc) else [(p.x1, p.y1), (p.x2, p.y2)])
+                    if pts[0] == pts[-1] and len(pts) == 2:
+                        runs = [pts] if board.intersects(Point(pts[0])) else []
+                    else:
+                        runs = on_board(pts)
+                    if runs == [pts] and isinstance(p, gp.Line):
+                        pass                    # wholly on the board: drawn below, joined to the stroke before it
+                    else:
+                        for run in runs:
+                            strokes.setdefault(w, []).append("M" + "L".join(pt(x, y) for x, y in run))
+                        last.pop(w, None)
+                        continue
+                else:
+                    g = prim_to_geom(p)
+                    if g is None or not board.intersects(g):
+                        continue
+                    g = g if board.contains(g) else g.intersection(board)
+                    for poly in shapely.get_parts(g.simplify(0.01)):
+                        if poly.geom_type == "Polygon" and not poly.is_empty:
+                            fills.append("".join("M" + "L".join(pt(x, y) for x, y in ring.coords[:-1]) + "Z"
+                                                 for ring in [poly.exterior, *poly.interiors]))
+                    continue
+            elif board is not None and not board.intersects(Point(p.x, p.y)):
+                continue                        # a dot off the board
             if isinstance(p, gp.Arc):
                 w = round(p.width, 3)
                 pts = approximate_arc(p.cx, p.cy, p.x1, p.y1, p.x2, p.y2, p.clockwise, max_error=ARC_ERR)
@@ -428,6 +465,64 @@ def drawn_pads(pads, flashed, bare):
     return out
 
 
+def outline_segments(src, kc):
+    """The board outline as line segments in Gerber axes (y up): the KiCad board's edge, or the outline
+    Gerber's lines and arcs."""
+    if kc:
+        return [((x1, -y1), (x2, -y2)) for x1, y1, x2, y2 in kc["outline"]]
+    segs = []
+    for f in sorted(src.iterdir()):
+        if not (f.is_file() and "outline" in f.name.lower()):
+            continue
+        try:
+            objects = GerberFile.open(f).objects
+        except Exception as e:
+            print(f"  outline {f.name} skipped: {e}", file=sys.stderr)
+            continue
+        for obj in objects:
+            for p in obj.to_primitives("mm"):
+                if isinstance(p, gp.Arc):
+                    pts = approximate_arc(p.cx, p.cy, p.x1, p.y1, p.x2, p.y2, p.clockwise, max_error=ARC_ERR)
+                    pts = list(pts)
+                    segs += list(zip(pts, pts[1:]))
+                elif isinstance(p, gp.Line):
+                    segs.append(((p.x1, p.y1), (p.x2, p.y2)))
+    return segs
+
+
+BOARD_EDGE = 0.05       # mm: copper this close outside the outline is still kept (the edge is a drawn line)
+
+
+def board_shape(segs, copper_bounds):
+    """The board itself, from its outline: the largest area the outline lines close, cut-outs left out.
+    None when they close nothing, or close something that does not look like this board (a panel frame,
+    a drawing in another place), so that nothing is cut away by mistake."""
+    if len(segs) < 3:
+        return None
+    lines = shapely.set_precision(shapely.multilinestrings([[a, b] for a, b in segs if a != b]), 0.005)
+    faces = [g for g in shapely.get_parts(shapely.polygonize([unary_union(lines)]))
+             if g.geom_type == "Polygon" and g.area > 1]
+    if not faces:
+        return None
+    outer = max(faces, key=lambda g: Polygon(g.exterior).area)
+    # Faces inside it that are not part of it are the cut-outs: polygonize already leaves them as its holes.
+    x0, y0, x1, y1 = copper_bounds
+    if outer.intersection(box(x0, y0, x1, y1)).area < 0.5 * (x1 - x0) * (y1 - y0):
+        return None         # most of the copper would go: this outline is not the board's
+    return outer.buffer(BOARD_EDGE, quad_segs=2)
+
+
+def clip_polys(polys, board):
+    """The parts of the polygons on the board: those wholly on it untouched, the rest cut at the edge."""
+    out = []
+    for g in polys:
+        if board.contains(g):
+            out.append(g)
+        elif board.intersects(g):
+            out += [p for p in shapely.get_parts(g.intersection(board)) if p.geom_type == "Polygon" and p.area > 1e-6]
+    return out
+
+
 def main(src, out, silk_out=None, pads_only=False):
     src = Path(src)
     t0 = time.time()
@@ -489,8 +584,25 @@ def main(src, out, silk_out=None, pads_only=False):
             polys, pad_shapes = layer_copper(f)
         per_layer.append(polys)
         flashes.append(pad_shapes)
-        islands += [(li, p) for p in polys]
         print(f"  {name:8s} {len(polys):6d} islands  {time.time() - t:5.1f}s", file=sys.stderr)
+
+    # Whatever lies outside the board outline is not on the board (a pour, a logo or a test coupon
+    # drawn past the edge): it is cut away before anything is joined or drawn.
+    board = None
+    if any(per_layer):
+        board = board_shape(outline_segments(src, kc),
+                            shapely.total_bounds(shapely.GeometryCollection([p for ps in per_layer for p in ps])))
+    if board is not None:
+        shapely.prepare(board)
+        before = sum(p.area for ps in per_layer for p in ps)
+        per_layer = [clip_polys(ps, board) for ps in per_layer]
+        flashes = [clip_polys(fs, board) for fs in flashes]
+        cut = before - sum(p.area for ps in per_layer for p in ps)
+        print(f"  outline: {cut:.0f} mm2 of copper off the board cut away", file=sys.stderr)
+    else:
+        print("  outline: none that closes around the copper, nothing cut", file=sys.stderr)
+    for li, polys in enumerate(per_layer):
+        islands += [(li, p) for p in polys]
 
     if not islands:
         sys.exit("the board has no copper")
@@ -506,6 +618,8 @@ def main(src, out, silk_out=None, pads_only=False):
         if kc or not is_drill(f):
             continue
         holes += open_drill(f, flashes)
+    if board is not None:
+        holes = [h for h in holes if board.intersects(Point(h[0], h[1]))]
     trees = [STRtree(polys) if polys else None for polys in per_layer]
     for polys in per_layer:
         for p in polys:
@@ -813,7 +927,7 @@ def main(src, out, silk_out=None, pads_only=False):
         for f in ([] if kc else sorted(src.iterdir())):
             side = silk_side(f.name) if f.is_file() else None
             if side and side not in silk:
-                silk[side] = silk_layer(f)
+                silk[side] = silk_layer(f, board)
         if silk:
             raw = gzip.compress(json.dumps(silk, separators=(",", ":")).encode(), 6)
             Path(silk_out).write_bytes(raw)
