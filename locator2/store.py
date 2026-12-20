@@ -342,13 +342,18 @@ def unpack_zip(fileobj, dest):
         with open(dest / "board.kicad_pcb", "wb") as out:
             shutil.copyfileobj(fileobj, out)
         return
+    if head.startswith(b"\x06\x33\xaa\xff"):
+        # A bare Sprint Layout file: the whole board is in it
+        with open(dest / "board.lay6", "wb") as out:
+            shutil.copyfileobj(fileobj, out)
+        return
     if not head.startswith(b"PK"):
         # A bare boardview file: a board of pads, parts and nets
         with open(dest / "board.brd", "wb") as out:
             shutil.copyfileobj(fileobj, out)
         from . import boardview
         if not boardview.looks_like(dest / "board.brd"):
-            raise ValueError("not a zip archive, KiCad board or boardview file")
+            raise ValueError("not a zip archive, KiCad board, Sprint Layout file or boardview file")
         return
     with zipfile.ZipFile(fileobj) as z:
         infos = [i for i in z.infolist() if not i.is_dir()]

@@ -45,6 +45,12 @@ else does this pin go?", but it works for any board you have Gerbers for.
     component positions when there is no layout file.
   - **KiCad**: the `.kicad_pcb` file or the zipped project folder. Nets and
     components come from the board file. Fill all zones before saving.
+  - **Sprint Layout** `.lay6` on its own: the whole board is built from it,
+    copper, holes, silkscreen, outline and parts. Sprint Layout does not save
+    its ground fill, so Locator2 works it out the way Sprint Layout does when
+    it exports Gerbers (clearances, keep-out areas, thermal spokes). Where
+    Gerbers come with it, the Gerbers give the copper and the `.lay6` only
+    names nets and places parts.
   - **Pictures only**: a zip in the format of the older component locator
     (`TopView.png`, `BottomView.png`, `components.txt`, optional
     `config.inc.php`). Parts can be located, nothing else.

@@ -10,14 +10,14 @@
 <h2>Add a board</h2>
 <form class="card row" method="post" action="/boards" enctype="multipart/form-data">
   <input type="text" name="title" placeholder="Board title" required maxlength="120">
-  <label class="muted">Gerber zip, KiCad board, boardview or picture zip <input type="file" name="archive" accept=".zip,.kicad_pcb,.brd,.bv,.txt" required></label>
+  <label class="muted">Gerber zip, KiCad board, Sprint Layout file, boardview or picture zip <input type="file" name="archive" accept=".zip,.kicad_pcb,.lay6,.brd,.bv,.txt" required></label>
   <label class="muted">Sprint Layout file, IPC-D-356 netlist or boardview, optional <input type="file" name="lay6" accept=".lay6,.ipc,.356,.d356,.ipc356,.net,.tst,.txt,.brd"></label>
   <label class="muted"><input type="checkbox" name="protected" value="1"> Protected: publish pads only, no traces</label>
   <input type="url" name="url" placeholder="Project page link, optional" maxlength="500">
   <input type="text" name="description" placeholder="Short description, optional" maxlength="300" size="40">
   <button class="primary">Upload</button>
   {% if not local_mode %}<div class="muted">New boards start hidden: set them to Secret link or Public in the list.</div>{% endif %}
-  <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file or an IPC-D-356 netlist (.ipc, .d356, as most CAD programs write next to their Gerbers) adds net names and components; a netlist in the zip is found too. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Boardview: an OpenBoardView .brd file (Test_Link or BRDOUT) on its own makes a board of pads, parts and nets, no traces; next to Gerbers it names the nets. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
+  <div class="muted">Gerber: a zip with the copper Gerber files and the drill file; a .lay6 file or an IPC-D-356 netlist (.ipc, .d356, as most CAD programs write next to their Gerbers) adds net names and components; a netlist in the zip is found too. KiCad: the .kicad_pcb file, or the zipped project folder; nets and components come from the board file, with zones filled before saving. Sprint Layout: a .lay6 file on its own makes the whole board from it, ground fill included (worked out the way Sprint Layout does when exporting); with Gerbers next to it, the Gerbers give the copper and the .lay6 only names nets and places parts. Boardview: an OpenBoardView .brd file (Test_Link or BRDOUT) on its own makes a board of pads, parts and nets, no traces; next to Gerbers it names the nets. Pictures only: a zip with TopView.png, BottomView.png, components.txt and optionally config.inc.php, as used by the old component locator; parts can be located, nothing else.</div>
 </form>
 
 <h2>Import a board</h2>

@@ -1,15 +1,16 @@
 """Reader for Sprint Layout 6 board files (.lay6).
 
-Only what Locator2 needs is extracted: pads with their net label and
-component, and components with name, value and package. The copper itself
-still comes from the Gerber files, because Sprint Layout computes ground
-planes at export time and does not store them.
+read() gives pads with their net label and component, and components with
+name, value and package: what names the nets of a board made from Gerbers.
+A board from the .lay6 alone (copper, holes, ground fill) is built in
+lay6board.py from the raw objects _load() returns.
 
 The binary layout was worked out from publicly available descriptions of
 the format (the xlay project and the OpenBoardView and KiCad importers).
 Coordinates are in 1/10000 mm with Y pointing up (so board Y is negative).
 """
 import struct
+from pathlib import Path
 
 MAGIC = b"\x06\x33\xaa\xff"
 BOARD_HEADER = 534
@@ -49,7 +50,7 @@ class _Reader:
 
     def obj(self, child=False):
         f = OBJ.unpack(self.take(OBJ.size))
-        o = {"type": f[0], "x": f[1], "y": f[2], "layer": f[7], "shape": f[8], "comp": f[10]}
+        o = {"type": f[0], "x": f[1], "y": f[2], "layer": f[7], "shape": f[8], "comp": f[10], "f": f}
         if not child:
             o["text"] = self.varstr()
             o["marker"] = self.varstr()
@@ -57,8 +58,8 @@ class _Reader:
         if o["type"] == T_CIRCLE:
             return o
         if o["type"] == T_TEXT:
-            for _ in range(self.count()):                   # rendered strokes of the text
-                self.obj(child=True)
+            # the text as Sprint Layout draws it: lines and arcs, which is what goes on copper or silk
+            o["strokes"] = [self.obj(child=True) for _ in range(self.count())]
             if o["shape"] == 1:                             # component name text carries the component record
                 _, _, _, rot = self.unpack("ffBd")
                 o["component"] = {"rotation": rot, "package": self.varstr(), "comment": self.varstr()}
@@ -69,9 +70,9 @@ class _Reader:
         return o
 
 
-def read(path):
-    """Return {'pads': [...], 'components': {...}} for the first board in the file."""
-    r = _Reader(open(path, "rb").read())
+def _load(path):
+    """The first board in the file: its header and its objects."""
+    r = _Reader(Path(path).read_bytes())
     if r.take(4) != MAGIC:
         raise Lay6Error("not a Sprint Layout 6 file")
     if r.unpack("I")[0] < 1:
@@ -80,7 +81,12 @@ def read(path):
     nobj, = struct.unpack_from("<I", header, 0x212)
     if nobj > MAX_COUNT:
         raise Lay6Error("implausible object count")
-    objs = [r.obj() for _ in range(nobj)]
+    return header, [r.obj() for _ in range(nobj)]
+
+
+def read(path):
+    """Return {'pads': [...], 'components': {...}} for the first board in the file."""
+    _, objs = _load(path)
 
     components = {}
     for o in objs:

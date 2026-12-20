@@ -29,7 +29,7 @@ from gerbonara import graphic_objects as go
 from gerbonara import graphic_primitives as gp
 from gerbonara.utils import approximate_arc
 
-from . import boardview, ipc356, kicad, lay6, overrides, picture, pnp, thumb
+from . import boardview, ipc356, kicad, lay6, lay6board, overrides, picture, pnp, thumb
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
@@ -626,9 +626,19 @@ def main(src, out, silk_out=None, pads_only=False):
         except (kicad.KicadError, RecursionError, ValueError) as e:
             sys.exit(f"could not read {kfile.name}: {e}")
     elif not any(classify(f.name) for f in src.iterdir() if f.is_file()):
-        # No copper files: a boardview alone makes a board of pads, one per pin, joined into nets by name.
+        # No copper files: a Sprint Layout file has the whole board in it (its ground fill is worked out);
+        # a boardview alone makes a board of pads, one per pin, joined into nets by name.
+        lfiles = [f for f in sorted(src.iterdir()) if f.is_file() and f.suffix.lower() == ".lay6"]
         bfiles = [f for f in sorted(src.iterdir()) if f.is_file() and boardview.looks_like(f)]
-        if bfiles:
+        if lfiles:
+            kfile = max(lfiles, key=lambda f: f.stat().st_size)
+            try:
+                kc = lay6board.board(kfile)
+            except (lay6.Lay6Error, struct.error, ValueError) as e:
+                sys.exit(f"could not read {kfile.name}: {e}")
+            if not any(shapes for _, shapes, _ in kc["layers"]):
+                kc = None
+        if kc is None and bfiles:
             kfile = bfiles[0]
             try:
                 kc = boardview.board(kfile)
