@@ -164,10 +164,37 @@ def prim_to_geom(p):
 SLIVER_WIDTH = 0.03     # mm: a region thinner than this on average is no copper anyone could etch
 
 
+STROKED_PAD_PEN = 0.1   # mm: old Protel draws rotated pads as closed outlines with a pen this thin or thinner
+STROKED_PAD_AREA = 25.0 # mm2: a closed thin outline up to this size is filled as a pad
+
+
 def is_sliver(g):
     """A filled region with next to no width, e.g. the seam of a plane outline that was not closed exactly.
     Its mean width is twice its area over its perimeter; real copper is ten times wider."""
     return g.length > 0 and 2 * g.area / g.length < SLIVER_WIDTH
+
+
+PLANE_CRUMB = 0.05     # mm2: a negative plane's leftovers smaller than this are dropped
+PLANE_STRIP = 0.5      # mm: and so are its pieces narrower than this on average
+
+
+def negative_plane(path):
+    """Is this copper file a negative image, where what is drawn is where the copper is NOT?
+
+    Return (negative, flip): flip says whether the drawn polarity still has to be turned around,
+    which is the case unless the file says %IPNEG itself (gerbonara then turns it around).
+    Protel and Altium write internal planes (.GP1, .GP2...) as negative images without saying so:
+    flashed clearances and thermal reliefs on an otherwise empty layer. A plane file with filled
+    regions (G36) is a positive pour and is left alone."""
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return False, False
+    if re.search(r"%IPNEG\*%", text):
+        return True, False
+    if re.search(r"\.gp\d+$", Path(path).name.lower()) and "G36" not in text:
+        return True, True
+    return False, False
 
 
 def layer_copper(path):
@@ -176,10 +203,17 @@ def layer_copper(path):
     Gerber polarity is order dependent (dark adds, clear removes), so
     consecutive objects of the same polarity are merged as a run and the
     runs are applied in file order.
+
+    A negative plane (see negative_plane) starts as copper over everything the file covers, and
+    what it draws (clearances around pins, thermal reliefs, split lines) is taken out of it.
     """
     gf = GerberFile.open(path)
     copper = None
     run, run_dark = [], True
+    negative, flip = negative_plane(path)
+    if negative:
+        (x0, y0), (x1, y1) = gf.bounding_box("mm")
+        copper = box(x0, y0, x1, y1)
 
     def flush():
         nonlocal copper, run
@@ -194,29 +228,62 @@ def layer_copper(path):
 
     flashes = []                # pad shapes: what a flash (D03) puts down, as opposed to drawn traces
     slivers = 0
+    loop, loops = [], 0         # thin-pen strokes joined end to start, see STROKED_PAD_PEN
     for obj in gf.objects:
+        prims = list(obj.to_primitives("mm"))
+        p = prims[0] if len(prims) == 1 else None
+        if not negative and isinstance(obj, go.Line) and isinstance(p, gp.Line) and p.polarity_dark \
+                and 0 < p.width <= STROKED_PAD_PEN:
+            a, b = (p.x1, p.y1), (p.x2, p.y2)
+            if not loop or math.dist(loop[-1], a) > 1e-4:
+                loop = [a]
+            loop.append(b)
+            if len(loop) >= 4 and math.dist(loop[0], b) <= 1e-4:
+                g = Polygon(loop)
+                if g.is_valid and 0 < g.area <= STROKED_PAD_AREA:
+                    # A pad drawn as an outline (and smaller outlines inside it) by an old Protel:
+                    # the strokes leave hairline gaps, so fill it as the pad it stands for.
+                    g = g.buffer(p.width / 2, join_style="mitre")
+                    if not run_dark:
+                        flush()
+                        run_dark = True
+                    run.append(g)
+                    flashes.append(g)
+                    loops += 1
+                loop = []
+        else:
+            loop = []
         shapes = []
-        for p in obj.to_primitives("mm"):
+        for p in prims:
             g = prim_to_geom(p)
             if g is None:
                 continue
-            if p.polarity_dark and isinstance(p, gp.ArcPoly) and is_sliver(g):
+            dark = p.polarity_dark != flip
+            if dark and isinstance(p, gp.ArcPoly) and is_sliver(g):
                 slivers += 1        # a hair of a region left by a conversion: it would short whatever it crosses
                 continue
-            if p.polarity_dark != run_dark:
+            if dark != run_dark:
                 flush()
-                run_dark = p.polarity_dark
+                run_dark = dark
             run.append(g)
-            if p.polarity_dark:
+            if dark:
                 shapes.append(g)
-        if shapes and isinstance(obj, go.Flash):
+        if shapes and isinstance(obj, go.Flash) and not negative:
             flashes.append(shapes[0] if len(shapes) == 1 else unary_union(shapes))
     flush()
+    if loops:
+        print(f"  {Path(path).name}: {loops} pad(s) drawn as outlines filled", file=sys.stderr)
     if slivers:
         print(f"  {Path(path).name}: {slivers} sliver region(s) left out", file=sys.stderr)
+    if negative:
+        print(f"  {Path(path).name}: a negative plane, drawn clearances taken out of solid copper", file=sys.stderr)
     if copper is None or copper.is_empty:
         return [], []
     polys = [g for g in shapely.get_parts(copper) if g.geom_type == "Polygon" and g.area > 1e-6]
+    if negative:
+        # A negative plane leaves crumbs between clearances that nearly touch, and a strip between
+        # the board edge it draws and the edge of the file: no pin is in either.
+        polys = [g for g in polys if g.area > PLANE_CRUMB and 2 * g.area / g.length >= PLANE_STRIP]
     return polys, [g for g in flashes if g.geom_type == "Polygon"]
 
 
