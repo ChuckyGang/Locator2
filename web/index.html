@@ -310,7 +310,7 @@ function buildHiPalette() {
 
 // The same highlight colour in a slightly different tone for each copper layer, so a trace that changes layer
 // can be told apart. Top keeps the colour itself; layers below turn a little in hue and get a little darker.
-const TONE_HUE = 20, TONE_DARK = 0.11;     // from the top layer to the bottom one: degrees, OKLab lightness
+const TONE_HUE = 30, TONE_DARK = 0.16;     // from the top layer to the bottom one: degrees, OKLab lightness
 function toneOf(h, dHue, dL) {
   const [r, g, b] = lin(h), [hue, c] = lch(h);
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
@@ -327,7 +327,7 @@ function toneOf(h, dHue, dL) {
     return Math.round(v * 255).toString(16).padStart(2, '0'); }).join('');
 }
 function layerTones(color) {      // by layer index
-  const dL = lum(theme.bg) > 0.4 && lum(color) < 0.1 ? TONE_DARK : -TONE_DARK;    // near-black on a light board: lighter instead
+  const dL = lum(theme.bg) > 0.4 && lum(color) < 0.03 ? TONE_DARK : -TONE_DARK;    // near-black on a light board: lighter instead
   const n = layers.length - 1, end = d => lch(toneOf(color, d, dL))[0];
   // turn the way that stays furthest from the other highlight colours, so two nets are not mixed up
   const room = d => Math.min(360, ...hiPal.filter(c => c !== color && lch(c)[1] >= GREY)
