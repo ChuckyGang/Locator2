@@ -109,6 +109,7 @@
   .hrow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
   .hsw { width: 12px; height: 12px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.35); }
   .hname { color: #e6eaee; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hsw.tone { display: inline-block; width: 10px; height: 10px; margin-right: 3px; vertical-align: -1px; }
   .hrow button.x { margin-left: auto; padding: 0 7px; font-size: 13px; line-height: 18px; }
   #info button.clr { margin-top: 8px; padding: 3px 8px; font-size: 12px; }
   #search, #csearch { width: 100%; margin-top: 10px; background: #101214; color: inherit; border: 1px solid #3a424a;
@@ -307,12 +308,40 @@ function buildHiPalette() {
   hiPal = [...scored.filter(ok), ...scored.filter(x => !ok(x)).sort((a, b) => b[1] - a[1])].map(([c]) => c);
 }
 
+// The same highlight colour in a slightly different tone for each copper layer, so a trace that changes layer
+// can be told apart. Top keeps the colour itself; layers below turn a little in hue and get a little darker.
+const TONE_HUE = 20, TONE_DARK = 0.11;     // from the top layer to the bottom one: degrees, OKLab lightness
+function toneOf(h, dHue, dL) {
+  const [r, g, b] = lin(h), [hue, c] = lch(h);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = Math.max(0, 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s + dL), a = (hue + dHue) * Math.PI / 180;
+  const A = c * Math.cos(a), B = c * Math.sin(a);
+  const l3 = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3, m3 = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s3 = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+  return '#' + [4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3].map(v => {
+    v = Math.min(1, Math.max(0, v)); v = v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(v * 255).toString(16).padStart(2, '0'); }).join('');
+}
+function layerTones(color) {      // by layer index
+  const dL = lum(theme.bg) > 0.4 && lum(color) < 0.1 ? TONE_DARK : -TONE_DARK;    // near-black on a light board: lighter instead
+  const n = layers.length - 1, end = d => lch(toneOf(color, d, dL))[0];
+  // turn the way that stays furthest from the other highlight colours, so two nets are not mixed up
+  const room = d => Math.min(360, ...hiPal.filter(c => c !== color && lch(c)[1] >= GREY)
+    .map(c => { const x = Math.abs(lch(c)[0] - end(d)); return Math.min(x, 360 - x); }));
+  const dir = room(TONE_HUE) >= room(-TONE_HUE) ? TONE_HUE : -TONE_HUE;
+  return layers.map((L, k) => k ? toneOf(color, dir * k / n, dL * k / n) : color);
+}
+
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 const info = document.getElementById('info'), statusEl = document.getElementById('status');
 let board = null, layers = [], holesPath = null, outlinePath = null;
 let view = { s: 1, tx: 0, ty: 0, flip: false, rot: 0 };     // rot: quarter turns clockwise, in degrees
 // sel: a Set of every highlighted net id, or null. selGroups: what is highlighted, each in its own colour:
-// { ids, label, ci (colour index), color, paths[], planes[], holes, rings, nh, per }
+// { ids, label, ci (colour index), color, tones[] (color per layer), paths[], planes[], holes, rings, nh, per }
 let sel = null, selGroups = [], dirty = true;
 let multiOn = false;      // Multiclick: a click adds a net instead of replacing (Ctrl/Cmd+click does that too)
 let hiPal = [];           // highlight colours for the theme and layer colours in use, best first
@@ -412,12 +441,11 @@ function draw() {
   if (sel) {
     ctx.globalAlpha = 0.16;     // planes and pours: a tint only, their pads are lit instead
     for (const g of selGroups) {
-      ctx.fillStyle = g.color;
-      for (const L of order) if (L.on && g.planes[L.i]) ctx.fill(g.planes[L.i], 'evenodd');
+      for (const L of order) if (L.on && g.planes[L.i]) { ctx.fillStyle = g.tones[L.i]; ctx.fill(g.planes[L.i], 'evenodd'); }
     }
     ctx.globalAlpha = 1;
     for (const L of order) for (const g of selGroups) if (L.on && g.paths[L.i]) {
-      ctx.fillStyle = g.color; ctx.fill(g.paths[L.i], 'evenodd');
+      ctx.fillStyle = g.tones[L.i]; ctx.fill(g.paths[L.i], 'evenodd');
     }
   }
   ctx.globalAlpha = 1;
@@ -639,7 +667,10 @@ function addNets(ids, label) {
 function showSel(note, keepSearch) {
   const taken = new Set(selGroups.map(g => g.ci).filter(c => c !== undefined));
   for (const g of selGroups) if (g.ci === undefined) { let c = 0; while (taken.has(c)) c++; g.ci = c; taken.add(c); }
-  for (const g of selGroups) g.color = hiPal[g.ci % hiPal.length] || theme.hi;   // a net keeps its colour while others come and go
+  for (const g of selGroups) {
+    g.color = hiPal[g.ci % hiPal.length] || theme.hi;   // a net keeps its colour while others come and go
+    g.tones = layerTones(g.color);
+  }
   markPins();
   if (!keepSearch) {
     const g = selGroups.length === 1 && selGroups[0];
@@ -663,7 +694,8 @@ function showSel(note, keepSearch) {
       html = `<b>${esc(g.label)}</b> <span class="dim">${ids.length} separate nets</span>`;
     }
     html += board.protected ? `<br>${g.rings ? g.rings.length : 0} pads on the shown layers`
-                            : `<br>${g.nh} holes · ${g.per.join(', ')}`;
+                            : `<br>${g.nh} holes · ${layers.filter(L => g.per.includes(L.name)).map(L =>
+                              `<i class="hsw tone" style="background:${g.tones[L.i]}"></i>${esc(L.name)}`).join(', ')}`;
     const parts = [...new Set(ids.flatMap(n => board.parts[n] || []))];
     if (parts.length)
       html += `<div class="parts">${partChips(parts.slice(0, 60), pinsOfNets(ids))}${parts.length > 60 ? ` <span class="dim">+${parts.length - 60} more</span>` : ''}</div>`;
